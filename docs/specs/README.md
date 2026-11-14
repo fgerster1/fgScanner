@@ -20,3 +20,4 @@ Read §05 (questions) and §16 (regression risk) first — that is where a spec 
 Build order for 004-007 was set on the Round A page (part 1, N5): 004 → 005 → 006 → 007.
 
 Status review across both apps: JimsStuff `docs/specs/STATUS-2026-11-02-both-apps.md`.
+| [SPEC-SCANNER-2026-012](./SPEC-SCANNER-2026-012-record-editor-save.md) | Record editor: edits that always save, and a Save button | Patch | Draft | 2026-11-14 |
