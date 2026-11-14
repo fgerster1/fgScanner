@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Draft |
+| **Status** | Approved |
 | **Revision** | A |
 | **Tier** | Patch |
 | **Author** | Claude, for Franz Gerster |
@@ -100,7 +100,8 @@
 
 **Blocking**: none. The spec can be built on the recommendations below.
 
-**Non-blocking** (Round A, recommendation first):
+**Non-blocking.** Answered 2026-11-14 on the Lavish review page (D2–D7). Franz chose (a), the
+recommendation, on every question, and no section changed as a result:
 
 1. **What Save does after writing.** (a) Reload the rows from the database and stay on
    the same page *(recommended: it proves the save)*; (b) only write, no reload.
@@ -184,7 +185,7 @@ See [SPEC-SCANNER-2026-012-record-editor-save-PROMPTS.md](SPEC-SCANNER-2026-012-
 
 | | |
 |---|---|
-| **Review round answered** | ☐ date: |
-| **Franz approved** | ☐ date: |
+| **Review round answered** | ☑ 2026-11-14, Lavish page `.lavish/project-document.html` (D2–D7, all (a)) |
+| **Franz approved** | ☑ 2026-11-14 ("I answered all of the questions") |
 | **Built** | ☐ date: |
 | **Verified in production** | ☐ date: |
