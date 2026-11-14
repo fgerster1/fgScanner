@@ -72,11 +72,17 @@ public sealed class IndexingService(
     /// edit re-exports index.json with them gone. A null value still clears its key, so emptying a
     /// cell works exactly as it does through <see cref="SetFieldValuesAsync"/>.
     /// </summary>
-    public async Task MergeFieldValuesAsync(
+    /// <returns>False when the document no longer exists — sent to the Trash while a write for it was queued.</returns>
+    public async Task<bool> MergeFieldValuesAsync(
         Guid documentId, IReadOnlyDictionary<string, string?> values, CancellationToken cancellationToken = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var document = await db.Documents.FirstAsync(d => d.Id == documentId, cancellationToken).ConfigureAwait(false);
+        var document = await db.Documents.FirstOrDefaultAsync(d => d.Id == documentId, cancellationToken).ConfigureAwait(false);
+        if (document is null)
+        {
+            return false;
+        }
+
         var stored = JsonSerializer.Deserialize<Dictionary<string, string?>>(document.CustomFieldsJson) ?? [];
 
         // Case-insensitive to match every reader of this blob (RowValues, BatchFieldMerge.Effective)
@@ -106,6 +112,7 @@ public sealed class IndexingService(
 
         document.CustomFieldsJson = JsonSerializer.Serialize(merged, JsonOptions);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        return true;
     }
 
     /// <summary>

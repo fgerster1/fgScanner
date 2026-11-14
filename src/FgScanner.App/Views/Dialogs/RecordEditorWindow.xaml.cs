@@ -93,7 +93,16 @@ public partial class RecordEditorWindow : Window
     /// </summary>
     private void CommitFocusedBox()
     {
-        if (Keyboard.FocusedElement is TextBox box)
+        if (Keyboard.FocusedElement is DependencyObject focused && FindAncestor<DatePicker>(focused) is { } picker)
+        {
+            // A typed date sits in the picker's own box, which has no binding to update; the picker
+            // only parses it when it loses focus, and Ctrl+PageDown and Esc never take it (B7).
+            if (DateTime.TryParse(picker.Text, CultureInfo.CurrentCulture, DateTimeStyles.None, out var typed))
+            {
+                picker.SelectedDate = typed;
+            }
+        }
+        else if (Keyboard.FocusedElement is TextBox box)
         {
             box.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
         }
@@ -101,33 +110,83 @@ public partial class RecordEditorWindow : Window
         EntryGrid.CommitEdit(DataGridEditingUnit.Row, exitEditingMode: true);
     }
 
-    /// <summary>Set once the last write has landed, so the second Closing lets the window go.</summary>
-    private bool _writesFlushed;
+    private static T? FindAncestor<T>(DependencyObject start)
+        where T : DependencyObject
+    {
+        for (var node = start; node is not null; node = System.Windows.Media.VisualTreeHelper.GetParent(node))
+        {
+            if (node is T match)
+            {
+                return match;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The flush before closing is running; a second Esc or × waits for it rather than starting another.</summary>
+    private bool _closing;
+
+    /// <summary>Set once the writes have landed — or the operator has been told they did not and closed again.</summary>
+    private bool _mayClose;
 
     /// <summary>
     /// Esc, Close and the window's × all come here. Closing waits for the queued writes, so the
     /// Groups grid the operator returns to shows what was typed rather than what was there before.
+    /// The form is disabled meanwhile, because text typed during the wait would be lost with the
+    /// window. A failed write, or one still running after 10 seconds, keeps the window open with
+    /// the reason (Franz, Revision B B8); closing again then goes.
     /// </summary>
     private async void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (_writesFlushed)
+        if (_mayClose)
         {
             return;
         }
 
         e.Cancel = true;
+        if (_closing)
+        {
+            return;
+        }
+
+        _closing = true;
+        PaneGrid.IsEnabled = false;
+        var keepOpen = false;
         try
         {
-            await _editor.PrepareToCloseAsync();
+            var prepare = _editor.PrepareToCloseAsync();
+            if (await Task.WhenAny(prepare, Task.Delay(TimeSpan.FromSeconds(10))) != prepare)
+            {
+                _editor.StatusText = "Still saving — the database is busy (a backup or OCR may be running). "
+                    + "Close again to leave; the values stay queued and are written when it is free.";
+                keepOpen = true;
+            }
+            else if ((await prepare).Failure is not null)
+            {
+                keepOpen = true;
+            }
+
             await SaveLayoutAsync();
         }
         catch (Exception ex)
         {
             Serilog.Log.Error(ex, "Saving before the record editor closed for group {GroupId}", _editor.Group.Id);
+            _editor.StatusText = $"Save failed: {ex.Message} — press Save to try again, or Close again to leave without it.";
+            keepOpen = true;
+        }
+        finally
+        {
+            PaneGrid.IsEnabled = true;
+            _closing = false;
         }
 
-        _writesFlushed = true;
-        Close();
+        // Told once; the next Close is the operator's decision to leave.
+        _mayClose = true;
+        if (!keepOpen)
+        {
+            Close();
+        }
     }
 
     private void RebuildColumns() => EntryGridColumns.Build(EntryGrid, _editor.Fields);

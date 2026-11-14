@@ -79,7 +79,9 @@ public sealed partial class RecordEditorViewModel : ObservableObject, IDisposabl
             // Every way of changing page comes through here — Next/Previous, Ctrl+PageDown/PageUp
             // and a click in the grid — and two of them never take focus from the box being typed
             // in, so its text would be thrown away with the old page.
-            if (!ReferenceEquals(value, _detail.SelectedRow))
+            // A null is the grid clearing during a reload (Follow), not the operator leaving the
+            // page; committing then would write into a row the reload has just removed (Revision B B5).
+            if (value is not null && !ReferenceEquals(value, _detail.SelectedRow))
             {
                 CommitPendingEdit?.Invoke();
             }
@@ -125,10 +127,17 @@ public sealed partial class RecordEditorViewModel : ObservableObject, IDisposabl
     public Action? CommitPendingEdit { get; set; }
 
     /// <summary>Esc, Close and the window's × all come here before the window goes.</summary>
-    public async Task PrepareToCloseAsync()
+    public async Task<GroupDetailViewModel.WriteDrain> PrepareToCloseAsync()
     {
         CommitPendingEdit?.Invoke();
-        await _detail.FlushPendingWritesAsync();
+        var drain = await _detail.FlushPendingWritesAsync();
+        if (drain.Failure is { } failure)
+        {
+            // Franz, Revision B B8: the window stays open and says why.
+            StatusText = $"Save failed: {failure.Message} — press Save to try again, or Close again to leave without it.";
+        }
+
+        return drain;
     }
 
     /// <summary>

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Approved |
-| **Revision** | A |
+| **Revision** | A (approved 2026-11-14) · B — 2026-11-14: the Prompt 4 review's 7 findings + 4 test gaps; no open items |
 | **Tier** | Patch |
 | **Author** | Claude, for Franz Gerster |
 | **Date** | 2026-11-14 |
@@ -114,6 +114,33 @@ recommendation, on every question, and no section changed as a result:
    it shares the save path)*; (b) Record editor only.
 6. **A Save button on the Groups page too**: (a) no, the fix is enough *(recommended)*;
    (b) yes.
+
+**Revision B — the Prompt 4 review** (2026-11-14). A cold-reader subagent reviewed
+`git diff 54442cd..27a92a1`. Claude checked every finding against the code and all of them hold.
+
+| # | Finding (file:line) | Kind | Fix | Prompt |
+|---|---|---|---|---|
+| B1 | A failed write is dropped from the queue, so the next Save reports success and reloads the old value (`GroupDetailViewModel` DrainAsync catch; `RecordEditorViewModel.SaveAsync`) | bug against §10 AC-5 | Re-queue the snapshot unless a newer one exists; the failure stays until a later write succeeds | 4a |
+| B2 | Ctrl+S in a batch box starts a fire-and-forget batch save whose reload overlaps Save's, so the rows can be doubled (`GroupDetailViewModel.cs:1113`, `GroupsViewModel.cs:39`) | bug against §03 ("waits until every queued write") | The flush also awaits the batch save in flight; reloads run one at a time | 4a |
+| B3 | Only the batch reload flushes first; OCR, apply-to-all, Propose, delete and GroupContentChanged reloads read stale rows, and a stale blank DocNo can erase a proposed one (`IndexingService.cs:99`) | bug against §02 / H3 | `ReloadRowsAsync` flushes before it clears; Propose flushes before `FillBlankFieldAsync` | 4a |
+| B4 | A queued write for a trashed page fails as "Sequence contains no elements" and blocks Save (`TrashService.cs:73`) | bug against §12 | A missing document is logged at Warning and dropped, not a failure | 4a |
+| B5 | `CommitPendingEdit` runs inside the grid's null write-back during a reload | bug against §16 R3/R5 | No commit when the new selection is null | 4b |
+| B6 | Closing re-enters on a second Esc/×; the wait is unbounded and silent; typing during the flush is lost | bug against §12 | `_closing` guard, form disabled while flushing, 10 s bound with a status line | 4b |
+| B7 | A date typed in a DatePicker is not committed by Ctrl+PageDown/Esc | bug against AC-2 | Commit the picker's typed text | 4b |
+| B8 | Closing when a write fails (spec silent) | **Franz, 2026-11-14: stay open, say why** | Status "Save failed: … — press Save to try again, or Close again to leave without it"; a second Close goes | 4b |
+| T1 | `A_batch_change_waits…` can pass without the fix (never awaits the batch reload, never checks the screen) | bug in the tests | Await the reload; edit the *new* row; assert the screen and the database | 4a |
+| T2 | AC-6 "one re-export" is not counted | bug in the tests | A Debug log line per drain re-export ("Re-exported … after n row writes", useful for §14 too); counted with a capturing sink | 4a |
+| T3 | AC-5 "logs the document id" is not checked | bug in the tests | Capturing-sink assertion | 4a |
+| T4 | No test for a second Save after a failure | bug in the tests | `A_second_save_after_a_failure_retries_and_keeps_the_value` | 4a |
+
+**Prompt 4a, the queue (B1–B4, T1–T4).** *My call:* the fixes in the table.
+**Prompt 4b, the window (B5–B8).** *My call:* B5–B7 as in the table. B8 was decided by Franz.
+
+> **AC-8**: After a failed Save, a second Save with the disk back retries the same value and
+> reports "Saved". *Proven by:* `A_second_save_after_a_failure_retries_and_keeps_the_value`
+> **AC-9**: A reload of any kind never shows a value older than one typed before it.
+> *Proven by:* `Any_reload_waits_for_queued_row_writes`
+> **AC-10**: Closing with a failing write keeps the window open with the reason; a second Close leaves. *Manual (AC-7 walk).*
 
 ## 10 · Acceptance criteria
 

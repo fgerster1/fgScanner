@@ -282,7 +282,8 @@ public sealed class RecordEditorSaveTests : IDisposable
 
     /// <summary>
     /// H3: a batch value reloads every row. Read before a row write had landed, the reload showed the
-    /// old value, and the next edit on that row wrote the old value back with it.
+    /// old value, and the next edit on that row wrote the old value back with it (Revision B T1:
+    /// this now waits for the batch save's own reload and edits the row it produced).
     /// </summary>
     [Fact]
     public async Task A_batch_change_waits_for_row_writes_before_reloading()
@@ -291,15 +292,157 @@ public sealed class RecordEditorSaveTests : IDisposable
         vm.SelectedRow = vm.Rows[0];
         using var editor = new RecordEditorViewModel(vm);
         _gate.Hold = (1, TimeSpan.FromMilliseconds(400));
+        var before = vm.Rows[0];
 
         Field(editor, "Vendor").Value = "kept";
         vm.BatchFields.Single(b => b.Field.Name == "Box").Value = "7";
         await vm.FlushPendingWritesAsync();
+
+        Assert.NotSame(before, vm.Rows[0]); // the batch save reloaded, and the flush waited for it
+        Assert.Equal("kept", vm.Rows[0].Values["Vendor"]);
+        Assert.Equal("7", vm.Rows[0].Values["Box"]);
         Field(editor, "Notes").Value = "later";
         await vm.FlushPendingWritesAsync();
 
         Assert.Equal("kept", await StoredAsync(vm, 0, "Vendor"));
         Assert.Equal("later", await StoredAsync(vm, 0, "Notes"));
+    }
+
+    /// <summary>Revision B B3: OCR, apply-to-all, Propose and delete all reload, and none of them waited.</summary>
+    [Fact]
+    public async Task Any_reload_waits_for_queued_row_writes()
+    {
+        var vm = await CreateGroupAsync(1);
+        vm.SelectedRow = vm.Rows[0];
+        using var editor = new RecordEditorViewModel(vm);
+        _gate.Hold = (1, TimeSpan.FromMilliseconds(400));
+
+        Field(editor, "Vendor").Value = "typed";
+        await vm.ReloadRowsAsync();
+
+        Assert.Equal("typed", vm.Rows[0].Values["Vendor"]);
+    }
+
+    /// <summary>
+    /// Revision B B1: the failed write left the queue, so a second Save found nothing to write,
+    /// said "Saved" and reloaded the old value over the typed one.
+    /// </summary>
+    [Fact]
+    public async Task A_second_save_after_a_failure_retries_and_keeps_the_value()
+    {
+        var vm = await CreateGroupAsync(1);
+        vm.SelectedRow = vm.Rows[0];
+        using var editor = new RecordEditorViewModel(vm);
+        Field(editor, "Vendor").Value = "typed";
+        _gate.Fail = true;
+        await editor.SaveCommand.ExecuteAsync(null);
+        Assert.StartsWith("Save failed", editor.StatusText, StringComparison.Ordinal);
+
+        _gate.Fail = false;
+        await editor.SaveCommand.ExecuteAsync(null);
+
+        Assert.StartsWith("Saved ", editor.StatusText, StringComparison.Ordinal);
+        Assert.Equal("typed", await StoredAsync(vm, 0, "Vendor"));
+        Assert.Equal("typed", vm.SelectedRow!.Values["Vendor"]);
+    }
+
+    /// <summary>Revision B B4 (§12): a page sent to the Trash with a write still queued is not a failed save.</summary>
+    [Fact]
+    public async Task A_trashed_pages_queued_write_is_dropped_quietly()
+    {
+        var vm = await CreateGroupAsync(2);
+        vm.SelectedRow = vm.Rows[0];
+        using var editor = new RecordEditorViewModel(vm);
+        _gate.Hold = (1, TimeSpan.FromMilliseconds(300));
+        var doomed = vm.Rows[1];
+
+        Field(editor, "Vendor").Value = "first";
+        doomed.Values["Vendor"] = "doomed";
+        await _trashService.DeleteDocumentAsync(doomed.DocumentId, TestContext.Current.CancellationToken);
+        await editor.SaveCommand.ExecuteAsync(null);
+
+        Assert.StartsWith("Saved ", editor.StatusText, StringComparison.Ordinal);
+        Assert.Equal("first", await StoredAsync(vm, 0, "Vendor"));
+    }
+
+    private sealed class CapturingSink(List<string> lines) : Serilog.Core.ILogEventSink
+    {
+        public void Emit(Serilog.Events.LogEvent logEvent)
+        {
+            using var writer = new StringWriter();
+            logEvent.RenderMessage(writer, System.Globalization.CultureInfo.InvariantCulture);
+            lock (lines)
+            {
+                lines.Add($"[{logEvent.Level}] {writer}");
+            }
+        }
+    }
+
+    private static async Task<List<string>> CaptureLogAsync(Func<Task> work)
+    {
+        var written = new List<string>();
+        var previous = Serilog.Log.Logger;
+        Serilog.Log.Logger = new Serilog.LoggerConfiguration()
+            .MinimumLevel.Debug()
+            .WriteTo.Sink(new CapturingSink(written))
+            .CreateLogger();
+        try
+        {
+            await work();
+        }
+        finally
+        {
+            (Serilog.Log.Logger as IDisposable)?.Dispose();
+            Serilog.Log.Logger = previous;
+        }
+
+        lock (written)
+        {
+            return [.. written];
+        }
+    }
+
+    /// <summary>Revision B T3 (AC-5): a failed write is logged with the page it was for.</summary>
+    [Fact]
+    public async Task A_failed_write_logs_its_document()
+    {
+        var vm = await CreateGroupAsync(1);
+        vm.SelectedRow = vm.Rows[0];
+        using var editor = new RecordEditorViewModel(vm);
+        var id = vm.Rows[0].DocumentId.ToString();
+        _gate.Fail = true;
+
+        var log = await CaptureLogAsync(async () =>
+        {
+            Field(editor, "Vendor").Value = "typed";
+            await editor.SaveCommand.ExecuteAsync(null);
+        });
+
+        Assert.Contains(log, l => l.StartsWith("[Error]", StringComparison.Ordinal) && l.Contains(id, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Revision B T2 (AC-6): quick edits on a committed group re-export once, not once per edit.</summary>
+    [Fact]
+    public async Task Committed_reexport_runs_once_per_drain()
+    {
+        var vm = await CreateGroupAsync(1);
+        vm.Group.State = GroupState.Committed;
+        vm.SelectedRow = vm.Rows[0];
+        using var editor = new RecordEditorViewModel(vm);
+        _gate.Hold = (1, TimeSpan.FromMilliseconds(300));
+        var group = vm.Group.Id.ToString();
+
+        var log = await CaptureLogAsync(async () =>
+        {
+            for (var i = 1; i <= 10; i++)
+            {
+                Field(editor, "Vendor").Value = $"v{i}";
+            }
+
+            await vm.FlushPendingWritesAsync();
+        });
+
+        Assert.Single(log, l => l.Contains("Re-exported", StringComparison.Ordinal) && l.Contains(group, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>On a committed group the export the portal reads must end up holding the newest value.</summary>

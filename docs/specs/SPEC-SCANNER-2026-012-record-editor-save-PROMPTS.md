@@ -35,6 +35,20 @@ Franz stop: none
 - `/code-review max` in a cold-reader subagent (brief it: do not switch branches). Fix spec-decided findings; anything else goes to `fg-fix-findings`.
 - **Checkpoint:** findings resolved or written down; the suite green.
 
+### Revision B fix prompts
+Revision B (spec §05) was written 2026-11-14 from the Prompt 4 review. Everything in it is a bug against the approved spec, except B8, which Franz decided ("stay open, say why"). Nothing was declined.
+
+## Prompt 4a: The queue keeps every value (Revision B, B1–B4, T1–T4)
+Franz stop: none
+- Failing tests first: second Save after a failure (T4), a reload of any kind waits (B3, AC-9), batch test made real (T1), trashed page's write dropped (B4), re-export counted once (T2), failure logs the document id (T3).
+- Then: re-queue on failure, sticky failure; the flush awaits the batch save; one reload at a time; `ReloadRowsAsync` flushes first; Propose flushes first; a missing document is logged at Warning.
+- **Checkpoint:** RecordEditorSaveTests all green; App.Tests green.
+
+## Prompt 4b: The window closes honestly (Revision B, B5–B8)
+Franz stop: none
+- No commit on a null selection; a `_closing` guard; the form disabled while flushing, with a 10 s bound and a status line; DatePicker text committed; a failed write keeps the window open once (B8).
+- **Checkpoint:** builds clean; a cold-reader re-review of 4a+4b finds nothing new at CONFIRMED.
+
 ## Prompt 5: Walk it, then document
 Franz stop: **yes**, Franz repeats the AC-7 walk himself and says when it ships.
 - Claude walks AC-7 by UI Automation and reports. Then FEATURE-PARITY.md, a CLAUDE.md line, a memory, the spec index row → Built.
@@ -47,3 +61,6 @@ Franz stop: **yes**, Franz repeats the AC-7 walk himself and says when it ships.
 | 2026-11-14 | 1 | Red first: `RecordEditorSaveTests` 9 of 10 failed against placeholder APIs. **H2 proven**: with write 1 held 400 ms, "first" overwrote "second"; ten quick edits ended at "v1", not "v10". H1 (move/close with no focus change) red on all three routes. H3 passed only because the placeholder flush waited 1.5 s, so it is kept as a regression test. The real-window UI Automation walk is deferred to Prompt 5: the installed FG Scanner was open on this PC, and the single-instance lock is machine-wide. |
 | 2026-11-14 | 2 | `GroupDetailViewModel`: one write queue per group (`PersistRow` snapshots on the edit's thread, and a newer snapshot replaces a queued one), `_draining` flag (not `Task.IsCompleted`: closes the stranded-edit window), one re-export per drain, `FlushPendingWritesAsync` → `WriteDrain(PagesWritten, Failure)`. `PersistBatchFieldsAsync` flushes before its reload (H3). AC-6 is proven by the committed group's `index.json` holding the newest value, not by counting exports: no seam counts them, and correctness is what the portal sees. |
 | 2026-11-14 | 3 | Record editor: `CommitPendingEdit` (window → `UpdateSource()` on the focused box plus `EntryGrid.CommitEdit`, never by moving focus: R5), called by every `SelectedRow` change; `PrepareToCloseAsync` on Closing (cancels once, flushes, then closes); a Save button and Ctrl+S (commit → flush → reload → "Saved HH:mm — n pages written"; on failure "Save failed: …" with no reload). D6: the Groups grid shares the queue, which fixes its H2; its DataGrid already commits a cell on row change, so no extra hook. 10/10 green; format clean; full suite 1,398 passed, 19 CLI station tests red **only** because the installed app holds the station lock ("NOT OK — FG Scanner is open"). They are to be re-run with it closed. |
+| 2026-11-14 | 4 | Cold-reader review of 54442cd..27a92a1: 7 findings + 4 test gaps, all checked against the code and all true → Revision B (spec §05). One spec-silent item (B8, close on a failed write) went to Franz: stay open, say why. |
+| 2026-11-14 | 4a | Red first: 5 of the 6 new tests failed (second Save after a failure, any reload waits, real batch test, trashed page's write, re-export counted). Fix: failed writes kept and retried at the next flush or edit; the flush awaits the chained batch save; reloads chained one at a time and flushing first; Propose flushes before its fill; `MergeFieldValuesAsync` returns false for a missing document (Warning, not a failure); one Debug line per drain re-export. 15/15 green. |
+| 2026-11-14 | 4b | No commit on a null selection (B5); the closing guard, the form disabled while flushing, a 10 s bound with a status line (B6); DatePicker text committed (B7); a failed write keeps the window open once with the reason (B8). Full suite **1,422 passed, 0 failed, 3 skipped** (FG Scanner closed, so the 19 station tests pass). |

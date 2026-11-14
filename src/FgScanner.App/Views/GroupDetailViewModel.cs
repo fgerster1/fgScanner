@@ -218,7 +218,33 @@ public sealed partial class GroupDetailViewModel : ObservableObject
         }
     }
 
-    public async Task ReloadRowsAsync()
+    public Task ReloadRowsAsync()
+    {
+        lock (_writeLock)
+        {
+            _reload = ReloadAfterAsync(_reload);
+            return _reload;
+        }
+    }
+
+    private async Task ReloadAfterAsync(Task previous)
+    {
+        try
+        {
+            await previous;
+        }
+        catch (Exception)
+        {
+            // Already seen by that reload's own caller; this one still runs.
+        }
+
+        // Every write carries the whole row, so a row reloaded before its queued write lands
+        // shows the old value — and the next edit on it writes that old value back (Revision B B3).
+        await FlushRowWritesAsync(retryFailed: false);
+        await ReloadRowsCoreAsync();
+    }
+
+    private async Task ReloadRowsCoreAsync()
     {
         // Captured before the clear: the grid drops its selection the moment its items reset, and
         // WPF writes that back into SelectedRow and SelectedRows. Background OCR and AI batches
@@ -567,6 +593,9 @@ public sealed partial class GroupDetailViewModel : ObservableObject
 
         try
         {
+            // A queued snapshot of a row with a blank DocNo landing after this fill would write the
+            // blank back over the proposed number (Revision B B3).
+            await FlushRowWritesAsync(retryFailed: false);
             var filled = await _indexingService.FillBlankFieldAsync(
                 Group.Id, "DocNo",
                 rows.Zip(docNos)
@@ -949,13 +978,44 @@ public sealed partial class GroupDetailViewModel : ObservableObject
     /// <summary>What one pass of the write queue did: the pages it wrote, and the first failure.</summary>
     public sealed record WriteDrain(int PagesWritten, Exception? Failure);
 
+    // Writes that failed, kept rather than dropped (Revision B B1): dropped, the next Save found
+    // nothing to write, said "Saved" and reloaded the old value over the typed one. They go back
+    // on the queue at the next flush or edit — never straight away, or a full disk would spin.
+    private readonly Dictionary<Guid, Dictionary<string, string?>> _failedWrites = [];
+
+    // The batch save in flight. It is started fire-and-forget from the batch editors, so without
+    // this a Save could reload alongside it and list every page twice (Revision B B2).
+    private Task _batchSave = Task.CompletedTask;
+
+    // One reload at a time: each one clears Rows and refills it across two awaits, and two
+    // interleaved left every page in the grid twice. Each reload runs after the one before it.
+    private Task _reload = Task.CompletedTask;
+
     /// <summary>
     /// Completes once every row write queued so far has landed, including any queued while it
-    /// waits. Save and closing the record editor wait on this; a batch reload does too, or it
-    /// would read rows the queue has not written yet.
+    /// waits, and the batch save in flight with them. Save and closing the record editor wait on
+    /// this. Writes that failed before are tried again first.
     /// </summary>
     public async Task<WriteDrain> FlushPendingWritesAsync()
     {
+        var rows = await FlushRowWritesAsync();
+        await _batchSave;
+        // A batch save reloads, and a row edited during that reload queued a write of its own.
+        var after = await FlushRowWritesAsync(retryFailed: false);
+        return new WriteDrain(rows.PagesWritten + after.PagesWritten, rows.Failure ?? after.Failure);
+    }
+
+    /// <summary>
+    /// Row writes only. The batch save and every reload wait on this one — waiting on the batch
+    /// save from inside it would wait for itself.
+    /// </summary>
+    private async Task<WriteDrain> FlushRowWritesAsync(bool retryFailed = true)
+    {
+        if (retryFailed)
+        {
+            RetryFailedWrites();
+        }
+
         var written = 0;
         Exception? failure = null;
         while (true)
@@ -977,6 +1037,35 @@ public sealed partial class GroupDetailViewModel : ObservableObject
         }
     }
 
+    private void RetryFailedWrites()
+    {
+        lock (_writeLock)
+        {
+            if (_failedWrites.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var (documentId, values) in _failedWrites)
+            {
+                // A newer edit of the same row already carries everything this one did.
+                _pendingWrites.TryAdd(documentId, values);
+            }
+
+            _failedWrites.Clear();
+            StartDrainLocked();
+        }
+    }
+
+    private void StartDrainLocked()
+    {
+        if (!_draining && _pendingWrites.Count > 0)
+        {
+            _draining = true;
+            _drain = DrainAsync();
+        }
+    }
+
     private void PersistRow(DocumentRow row)
     {
         // The grid renders a batch field's merged value (ReloadRowsAsync), but the row does not
@@ -991,11 +1080,14 @@ public sealed partial class GroupDetailViewModel : ObservableObject
         lock (_writeLock)
         {
             _pendingWrites[row.DocumentId] = rowOnlyValues;
-            if (!_draining)
+            _failedWrites.Remove(row.DocumentId); // this snapshot is newer and carries its values
+            foreach (var (documentId, values) in _failedWrites)
             {
-                _draining = true;
-                _drain = DrainAsync();
+                _pendingWrites.TryAdd(documentId, values);
             }
+
+            _failedWrites.Clear();
+            StartDrainLocked();
         }
     }
 
@@ -1045,15 +1137,29 @@ public sealed partial class GroupDetailViewModel : ObservableObject
                 // Merged, not replaced: the grid only ever holds this layout's fields, and anything
                 // else the document stores — including per-row values stranded by a field that became
                 // batch-scoped — must survive an edit to a neighbouring cell.
-                await _indexingService.MergeFieldValuesAsync(documentId, values);
-                written++;
-                writtenSinceExport++;
+                if (await _indexingService.MergeFieldValuesAsync(documentId, values))
+                {
+                    written++;
+                    writtenSinceExport++;
+                }
+                else
+                {
+                    // Sent to the Trash while its write was queued (§12): there is nothing left to save.
+                    Log.Warning("Dropped a queued write for document {Doc}: it is no longer in the group", documentId);
+                }
             }
             catch (Exception ex)
             {
                 Log.Error(ex, "Persisting row {Doc}", documentId);
                 failure ??= ex;
                 StatusText = $"Save failed: {ex.Message}";
+                lock (_writeLock)
+                {
+                    if (!_pendingWrites.ContainsKey(documentId))
+                    {
+                        _failedWrites[documentId] = values;
+                    }
+                }
             }
         }
     }
@@ -1068,6 +1174,7 @@ public sealed partial class GroupDetailViewModel : ObservableObject
         try
         {
             await _indexingService.ReexportAsync(Group.Id);
+            Log.Debug("Re-exported group {Group} after row writes", Group.Id);
         }
         catch (Exception ex)
         {
@@ -1090,9 +1197,7 @@ public sealed partial class GroupDetailViewModel : ObservableObject
                 .ToDictionary(f => f.Field.Name, f => (string?)f.Value);
             await _indexingService.SetBatchFieldValuesAsync(Group.Id, values);
             Group.BatchFieldsJson = JsonSerializer.Serialize(values);
-            // The reload replaces every row from the database; one read before a queued row write
-            // lands shows the old value, and the next edit on that row would write it back.
-            await FlushPendingWritesAsync();
+            // The reload waits for queued row writes itself (Revision B B3).
             await ReloadRowsAsync();
             if (Group.State == GroupState.Committed)
             {
@@ -1106,11 +1211,18 @@ public sealed partial class GroupDetailViewModel : ObservableObject
         }
     }
 
+    private async Task PersistBatchFieldsAfterAsync(Task previous)
+    {
+        await previous;
+        await PersistBatchFieldsAsync();
+    }
+
     private void OnBatchFieldChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(PendingFieldEditor.Value))
         {
-            _ = PersistBatchFieldsAsync();
+            // Chained, so two quick batch edits save in order and a flush can wait for the last.
+            _batchSave = PersistBatchFieldsAfterAsync(_batchSave);
         }
     }
 
