@@ -13,6 +13,7 @@
         <KeyBinding Modifiers="Ctrl" Key="PageUp" Command="{Binding PreviousPageCommand}" />
         <KeyBinding Modifiers="Ctrl" Key="Z" Command="{Binding UndoCommand}" />
         <KeyBinding Modifiers="Ctrl" Key="Y" Command="{Binding RedoCommand}" />
+        <KeyBinding Modifiers="Ctrl" Key="S" Command="{Binding SaveCommand}" />
     </Window.InputBindings>
 
     <Window.Resources>
@@ -105,6 +106,11 @@
                        TextAlignment="Center" FontWeight="SemiBold" Margin="0,0,4,0" />
             <Button Content="Next ▶" Command="{Binding NextPageCommand}" Padding="10,4" Margin="0,0,16,0"
                     ToolTip="Ctrl+PageDown" />
+
+            <!-- Values save when you leave a field or change page; Save writes now and reads them
+                 back from the database, which is the proof (SPEC-SCANNER-2026-012). -->
+            <Button Content="Save" Command="{Binding SaveCommand}" Padding="10,4" Margin="0,0,16,0"
+                    FontWeight="SemiBold" ToolTip="Ctrl+S — write everything now and show it back from the database" />
 
             <Button Content="↶ Undo" Command="{Binding UndoCommand}" Padding="8,4" Margin="0,0,4,0" ToolTip="Ctrl+Z" />
             <Button Content="↷ Redo" Command="{Binding RedoCommand}" Padding="8,4" Margin="0,0,16,0" ToolTip="Ctrl+Y" />

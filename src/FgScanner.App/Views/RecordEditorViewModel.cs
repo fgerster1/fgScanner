@@ -74,7 +74,18 @@ public sealed partial class RecordEditorViewModel : ObservableObject, IDisposabl
     public DocumentRow? SelectedRow
     {
         get => _detail.SelectedRow;
-        set => _detail.SelectedRow = value;
+        set
+        {
+            // Every way of changing page comes through here — Next/Previous, Ctrl+PageDown/PageUp
+            // and a click in the grid — and two of them never take focus from the box being typed
+            // in, so its text would be thrown away with the old page.
+            if (!ReferenceEquals(value, _detail.SelectedRow))
+            {
+                CommitPendingEdit?.Invoke();
+            }
+
+            _detail.SelectedRow = value;
+        }
     }
 
     /// <summary>The page the editor is on, by id, so the Groups grid can find it again on close.</summary>
@@ -106,6 +117,40 @@ public sealed partial class RecordEditorViewModel : ObservableObject, IDisposabl
     public IAsyncRelayCommand RedoCommand => _detail.RedoCommand;
 
     private int CurrentIndex => _detail.SelectedRow is { } row ? Rows.IndexOf(row) : -1;
+
+    /// <summary>
+    /// Set by the window: writes the text of the box being typed in into its field. Boxes save
+    /// when they lose focus, and moving page by keyboard or closing with Esc never takes it.
+    /// </summary>
+    public Action? CommitPendingEdit { get; set; }
+
+    /// <summary>Esc, Close and the window's × all come here before the window goes.</summary>
+    public async Task PrepareToCloseAsync()
+    {
+        CommitPendingEdit?.Invoke();
+        await _detail.FlushPendingWritesAsync();
+    }
+
+    /// <summary>
+    /// Writes everything now and shows it back from the database (SPEC-SCANNER-2026-012). Values
+    /// are saved without it too; this is the operator's proof. A failed write leaves the rows as
+    /// they are, because reloading would replace the typed value with the old one.
+    /// </summary>
+    [RelayCommand]
+    private async Task SaveAsync()
+    {
+        CommitPendingEdit?.Invoke();
+        var drain = await _detail.FlushPendingWritesAsync();
+        if (drain.Failure is { } failure)
+        {
+            StatusText = $"Save failed: {failure.Message}";
+            return;
+        }
+
+        await _detail.ReloadRowsAsync();
+        var pages = drain.PagesWritten == 1 ? "1 page" : $"{drain.PagesWritten} pages";
+        StatusText = string.Create(CultureInfo.InvariantCulture, $"Saved {DateTime.Now:HH:mm} — {pages} written");
+    }
 
     /// <summary>
     /// Deletes through the group's own command, so the page takes the existing route to the Trash and

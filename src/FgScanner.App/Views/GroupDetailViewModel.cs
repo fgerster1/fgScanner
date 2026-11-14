@@ -264,7 +264,7 @@ public sealed partial class GroupDetailViewModel : ObservableObject
                 AiDescription = page.AiDescription,
                 Values = values,
             };
-            values.ValueChanged += () => _ = PersistRowAsync(documentRow);
+            values.ValueChanged += () => PersistRow(documentRow);
             Rows.Add(documentRow);
         }
 
@@ -935,29 +935,144 @@ public sealed partial class GroupDetailViewModel : ObservableObject
         return string.Join(" ", parts);
     }
 
-    private async Task PersistRowAsync(DocumentRow row)
+    // Row writes go through one queue per group (SPEC-SCANNER-2026-012). Each write carries the
+    // whole row, so two in flight at once let the older one land last and put an old value back —
+    // which is how typed values went missing. Newer snapshots of a row replace a queued one.
+    private readonly Lock _writeLock = new();
+    private readonly Dictionary<Guid, Dictionary<string, string?>> _pendingWrites = [];
+    private Task<WriteDrain> _drain = Task.FromResult(new WriteDrain(0, null));
+
+    // A flag rather than _drain.IsCompleted: between a drain deciding it is finished and its task
+    // completing, an edit that saw the task still running would start no drain and be stranded.
+    private bool _draining;
+
+    /// <summary>What one pass of the write queue did: the pages it wrote, and the first failure.</summary>
+    public sealed record WriteDrain(int PagesWritten, Exception? Failure);
+
+    /// <summary>
+    /// Completes once every row write queued so far has landed, including any queued while it
+    /// waits. Save and closing the record editor wait on this; a batch reload does too, or it
+    /// would read rows the queue has not written yet.
+    /// </summary>
+    public async Task<WriteDrain> FlushPendingWritesAsync()
     {
+        var written = 0;
+        Exception? failure = null;
+        while (true)
+        {
+            Task<WriteDrain> drain;
+            lock (_writeLock)
+            {
+                if (!_draining)
+                {
+                    return new WriteDrain(written, failure);
+                }
+
+                drain = _drain;
+            }
+
+            var result = await drain;
+            written += result.PagesWritten;
+            failure ??= result.Failure;
+        }
+    }
+
+    private void PersistRow(DocumentRow row)
+    {
+        // The grid renders a batch field's merged value (ReloadRowsAsync), but the row does not
+        // own it — writing it into Document.CustomFieldsJson would leave a private copy that
+        // could drift from the group's bag, the one place a batch value is meant to live.
+        // Snapshotted here, on the thread that made the edit, so the queue never reads a row the
+        // grid is still writing.
+        var rowOnlyValues = row.Values.Snapshot()
+            .Where(kv => Fields.FirstOrDefault(f =>
+                string.Equals(f.Name, kv.Key, StringComparison.OrdinalIgnoreCase))?.Scope != FieldScope.Batch)
+            .ToDictionary(kv => kv.Key, kv => kv.Value);
+        lock (_writeLock)
+        {
+            _pendingWrites[row.DocumentId] = rowOnlyValues;
+            if (!_draining)
+            {
+                _draining = true;
+                _drain = DrainAsync();
+            }
+        }
+    }
+
+    private async Task<WriteDrain> DrainAsync()
+    {
+        // Yield first: PersistRow starts this inside its lock, and the edit that queued it should
+        // not wait on a database write before returning to the operator's typing.
+        await Task.Yield();
+        var written = 0;
+        var writtenSinceExport = 0;
+        Exception? failure = null;
+        while (true)
+        {
+            Guid documentId;
+            Dictionary<string, string?> values;
+            lock (_writeLock)
+            {
+                if (_pendingWrites.Count == 0 && writtenSinceExport == 0)
+                {
+                    _draining = false;
+                    return new WriteDrain(written, failure);
+                }
+
+                if (_pendingWrites.Count == 0)
+                {
+                    documentId = Guid.Empty;
+                    values = [];
+                }
+                else
+                {
+                    (documentId, values) = _pendingWrites.First();
+                    _pendingWrites.Remove(documentId);
+                }
+            }
+
+            if (documentId == Guid.Empty)
+            {
+                // Once per drain rather than once per edit: ten quick edits on a committed group
+                // used to start ten exports racing for the same files.
+                writtenSinceExport = 0;
+                await ReexportIfCommittedAsync(f => failure ??= f);
+                continue;
+            }
+
+            try
+            {
+                // Merged, not replaced: the grid only ever holds this layout's fields, and anything
+                // else the document stores — including per-row values stranded by a field that became
+                // batch-scoped — must survive an edit to a neighbouring cell.
+                await _indexingService.MergeFieldValuesAsync(documentId, values);
+                written++;
+                writtenSinceExport++;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Persisting row {Doc}", documentId);
+                failure ??= ex;
+                StatusText = $"Save failed: {ex.Message}";
+            }
+        }
+    }
+
+    private async Task ReexportIfCommittedAsync(Action<Exception> failed)
+    {
+        if (Group.State != GroupState.Committed)
+        {
+            return;
+        }
+
         try
         {
-            // The grid renders a batch field's merged value (ReloadRowsAsync), but the row does not
-            // own it — writing it into Document.CustomFieldsJson would leave a private copy that
-            // could drift from the group's bag, the one place a batch value is meant to live.
-            var rowOnlyValues = row.Values.Snapshot()
-                .Where(kv => Fields.FirstOrDefault(f =>
-                    string.Equals(f.Name, kv.Key, StringComparison.OrdinalIgnoreCase))?.Scope != FieldScope.Batch)
-                .ToDictionary(kv => kv.Key, kv => kv.Value);
-            // Merged, not replaced: the grid only ever holds this layout's fields, and anything
-            // else the document stores — including per-row values stranded by a field that became
-            // batch-scoped — must survive an edit to a neighbouring cell.
-            await _indexingService.MergeFieldValuesAsync(row.DocumentId, rowOnlyValues);
-            if (Group.State == GroupState.Committed)
-            {
-                await _indexingService.ReexportAsync(Group.Id);
-            }
+            await _indexingService.ReexportAsync(Group.Id);
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "Persisting row {Doc}", row.DocumentId);
+            Log.Error(ex, "Re-exporting group {Group} after row writes", Group.Id);
+            failed(ex);
             StatusText = $"Save failed: {ex.Message}";
         }
     }
@@ -975,6 +1090,9 @@ public sealed partial class GroupDetailViewModel : ObservableObject
                 .ToDictionary(f => f.Field.Name, f => (string?)f.Value);
             await _indexingService.SetBatchFieldValuesAsync(Group.Id, values);
             Group.BatchFieldsJson = JsonSerializer.Serialize(values);
+            // The reload replaces every row from the database; one read before a queued row write
+            // lands shows the old value, and the next edit on that row would write it back.
+            await FlushPendingWritesAsync();
             await ReloadRowsAsync();
             if (Group.State == GroupState.Committed)
             {

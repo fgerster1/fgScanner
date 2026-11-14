@@ -35,7 +35,12 @@ public partial class RecordEditorWindow : Window
         _editor = editor;
         DataContext = editor;
         editor.FieldsRebuilt += RebuildColumns;
-        Closed += (_, _) => editor.FieldsRebuilt -= RebuildColumns;
+        editor.CommitPendingEdit = CommitFocusedBox;
+        Closed += (_, _) =>
+        {
+            editor.FieldsRebuilt -= RebuildColumns;
+            editor.CommitPendingEdit = null;
+        };
         AddHandler(TextLengthGuard.RefusedEvent, new EventHandler<LengthRefusedEventArgs>(OnLengthRefused));
     }
 
@@ -81,7 +86,49 @@ public partial class RecordEditorWindow : Window
         _ = RestoreLayoutAsync();
     }
 
-    private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e) => _ = SaveLayoutAsync();
+    /// <summary>
+    /// Writes the box being typed in into its field, by its binding rather than by moving focus:
+    /// moving focus past the last field lands on a toolbar button, where Delete sends the page to
+    /// the Trash (OnPreviewKeyDown). A grid cell mid-edit is committed the grid's own way.
+    /// </summary>
+    private void CommitFocusedBox()
+    {
+        if (Keyboard.FocusedElement is TextBox box)
+        {
+            box.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+        }
+
+        EntryGrid.CommitEdit(DataGridEditingUnit.Row, exitEditingMode: true);
+    }
+
+    /// <summary>Set once the last write has landed, so the second Closing lets the window go.</summary>
+    private bool _writesFlushed;
+
+    /// <summary>
+    /// Esc, Close and the window's × all come here. Closing waits for the queued writes, so the
+    /// Groups grid the operator returns to shows what was typed rather than what was there before.
+    /// </summary>
+    private async void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (_writesFlushed)
+        {
+            return;
+        }
+
+        e.Cancel = true;
+        try
+        {
+            await _editor.PrepareToCloseAsync();
+            await SaveLayoutAsync();
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Error(ex, "Saving before the record editor closed for group {GroupId}", _editor.Group.Id);
+        }
+
+        _writesFlushed = true;
+        Close();
+    }
 
     private void RebuildColumns() => EntryGridColumns.Build(EntryGrid, _editor.Fields);
 
