@@ -74,6 +74,9 @@ public sealed class RecordEditorSaveTests : IDisposable
 
         public bool Fail { get; set; }
 
+        /// <summary>The 1-based write number to fail, after any hold: an edit can be queued meanwhile.</summary>
+        public int? FailWrite { get; set; }
+
         public int Count => Volatile.Read(ref _count);
 
         /// <summary>Fails the batch save (the group's own bag), leaving row writes alone.</summary>
@@ -99,6 +102,11 @@ public sealed class RecordEditorSaveTests : IDisposable
                 if (Hold is { } hold && hold.Write == number)
                 {
                     await Task.Delay(hold.For, cancellationToken);
+                }
+
+                if (FailWrite == number)
+                {
+                    throw new IOException("disk is full");
                 }
             }
 
@@ -134,11 +142,11 @@ public sealed class RecordEditorSaveTests : IDisposable
         new FieldDefinition { Name = "Box", Type = FieldType.Text, Order = 2, Scope = FieldScope.Batch },
     ];
 
-    private async Task<GroupDetailViewModel> CreateGroupAsync(int pages)
+    private async Task<GroupDetailViewModel> CreateGroupAsync(int pages, FieldDefinition[]? fields = null)
     {
         var ct = TestContext.Current.CancellationToken;
         var profile = await _profileService.CreateAsync("Save" + Guid.NewGuid().ToString("N")[..6], ct);
-        await _profileService.SaveSchemaAsync(profile.Id, Fields(), ct);
+        await _profileService.SaveSchemaAsync(profile.Id, fields ?? Fields(), ct);
         var schema = await _profileService.GetLatestSchemaAsync(profile.Id, ct);
         var group = await _groupService.CreateGroupAsync(_root, profile.Name, (profile.Id, schema.Version), ct);
         for (var i = 1; i <= pages; i++)
@@ -675,6 +683,65 @@ public sealed class RecordEditorSaveTests : IDisposable
 
         Assert.Equal("half", vm.Rows[0].Values["Vendor"]);
         Assert.Equal("half", await StoredAsync(vm, 0, "Vendor"));
+    }
+
+    /// <summary>
+    /// Revision D D2: a cleared DocNo whose write failed showed blank, Propose filled it, and the
+    /// retried blank then erased the proposed number. The fill is the newer value.
+    /// </summary>
+    [Fact]
+    public async Task A_failed_blank_does_not_erase_what_propose_filled()
+    {
+        var vm = await CreateGroupAsync(1,
+        [
+            new FieldDefinition { Name = "DocNo", Type = FieldType.Text, Order = 0 },
+            new FieldDefinition { Name = "Title", Type = FieldType.Text, Order = 1 },
+        ]);
+        vm.SelectedRow = vm.Rows[0];
+        using var editor = new RecordEditorViewModel(vm);
+        Field(editor, "Title").Value = "A";
+        await vm.FlushPendingWritesAsync();
+
+        // Write 2 is held while DocNo is typed and cleared, so write 3 carries the blank DocNo with
+        // a real change (Title), and fails: the database never had a DocNo, the screen shows none.
+        _gate.Hold = (2, TimeSpan.FromMilliseconds(300));
+        _gate.FailWrite = 3;
+        Field(editor, "Title").Value = "B";
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+        Field(editor, "Title").Value = "C";
+        Field(editor, "DocNo").Value = "5";
+        Field(editor, "DocNo").Value = null;
+        await editor.SaveCommand.ExecuteAsync(null);
+        Assert.StartsWith("Save failed", editor.StatusText, StringComparison.Ordinal);
+        vm.ConfirmProposal = _ => true;
+        await vm.ProposeDocumentsCommand.ExecuteAsync(null);
+        var proposed = await StoredAsync(vm, 0, "DocNo");
+        await editor.SaveCommand.ExecuteAsync(null);
+
+        Assert.False(string.IsNullOrEmpty(proposed));
+        Assert.Equal(proposed, await StoredAsync(vm, 0, "DocNo"));
+        Assert.Equal(proposed, vm.Rows[0].Values["DocNo"]);
+    }
+
+    /// <summary>Revision D D3: a failed write whose every field was edited again left an empty entry: a false "Save failed".</summary>
+    [Fact]
+    public async Task A_failure_overtaken_by_a_newer_edit_leaves_nothing_unsaved()
+    {
+        var vm = await CreateGroupAsync(1);
+        vm.SelectedRow = vm.Rows[0];
+        using var editor = new RecordEditorViewModel(vm);
+        _gate.Hold = (1, TimeSpan.FromMilliseconds(300));
+        _gate.FailWrite = 1;
+        Field(editor, "Vendor").Value = "a1";
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+        Field(editor, "Vendor").Value = "a2"; // queued while a1 is held, then fails
+        await vm.FlushPendingWritesAsync();
+        Assert.Equal("a2", await StoredAsync(vm, 0, "Vendor"));
+
+        await vm.ReloadRowsAsync();
+        Assert.DoesNotContain("Save failed", editor.StatusText, StringComparison.Ordinal);
+        await editor.SaveCommand.ExecuteAsync(null);
+        Assert.Contains("0 pages written", editor.StatusText, StringComparison.Ordinal);
     }
 
     /// <summary>

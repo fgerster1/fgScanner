@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Approved |
-| **Revision** | A (approved 2026-11-14) · B — 2026-11-14: the Prompt 4 review's 7 findings + 4 test gaps; no open items · C — 2026-11-16: the 4b re-review's 8 findings + the AC-7 walk's page-key bug; no open items |
+| **Revision** | A (approved 2026-11-14) · B — 2026-11-14: the Prompt 4 review's 7 findings + 4 test gaps; no open items · C — 2026-11-16: the 4b re-review's 8 findings + the AC-7 walk's page-key bug; no open items · D — 2026-11-16: the 4d re-review's 3 confirmed + 3 plausible; no open items |
 | **Tier** | Patch |
 | **Author** | Claude, for Franz Gerster |
 | **Date** | 2026-11-14 |
@@ -166,6 +166,20 @@ checked against the code; all hold. None is spec-silent, so there are no open it
 > *Proven by:* `A_retried_write_never_overwrites_a_newer_value`
 > **AC-12**: Ctrl+PageDown and Ctrl+PageUp change page wherever focus is. *Proven by:*
 > `Page_keys_reach_the_window_from_a_form_box`, then the AC-7 walk.
+
+**Revision D — the 4d re-review** (2026-11-16). A cold-reader subagent reviewed
+`git diff 243705c..8e993d4`. It found no value lost in ordinary use. Three findings were CONFIRMED and
+three PLAUSIBLE, and Claude checked each one against the code. None is spec-silent, so there are no
+open items.
+
+| # | Finding (file:line) | Kind | Fix | Prompt |
+|---|---|---|---|---|
+| D1 | `ReloadStarting` fired when the reload was asked for, but the rows are cleared only after the earlier reload and the flush, so text typed during that wait was refreshed away (`ReloadRowsAsync`) | bug against C6 | Commit, flush, and commit again until nothing is queued. The clear then follows with no await in between | 4e |
+| D2 | A failed blank of a field that Propose (or apply-to-all) then filled was retried later, which erased the fill (`ProposeDocumentsAsync`, `ApplyToAllAsync`) | bug against AC-11 | A fill retries every failed write first, and fills nothing while a save is failing; apply-to-all now flushes too | 4e |
+| D3 | A failed write whose every field had been edited again left an empty entry, which gave a false "Save failed" and an empty write | bug against AC-5 | An entry is kept only for a field | 4e |
+| D4 | A nested reload's commit ran inside the grid's reset (PLAUSIBLE) | bug against B5 | Gone with D1: the commit now runs inside the reload, which chains after the outer one | 4e |
+| D5 | Ctrl+PageDown with a list's drop-down open (PLAUSIBLE) | bug against AC-2 | The page keys are ignored while a drop-down is open | 4e |
+| D6 | An edit during a reload's database read is shown old (PLAUSIBLE) | bug against AC-9 | Gone with D1: nothing is queued when the rows are cleared, and the cleared form cannot be edited | 4e |
 
 ## 10 · Acceptance criteria
 

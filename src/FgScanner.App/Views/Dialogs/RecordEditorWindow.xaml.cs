@@ -64,7 +64,9 @@ public partial class RecordEditorWindow : Window
         // Read on the way down, before any control: as a KeyBinding the page keys never arrived
         // from a form box — the form's ScrollViewer takes PageDown/PageUp for itself — so the page
         // stayed put and the next page's values were typed over this one (Revision C C9).
-        if (PageStep(e.Key, Keyboard.Modifiers) is var step and not 0)
+        // Not with a list's drop-down open (it holds the mouse capture while open): the list's
+        // binding would follow the new page and its pick land there (Revision D D5).
+        if (PageStep(e.Key, Keyboard.Modifiers) is var step and not 0 && Mouse.Captured is not ComboBox { IsDropDownOpen: true })
         {
             var command = step > 0 ? _editor.NextPageCommand : _editor.PreviousPageCommand;
             if (command.CanExecute(null))

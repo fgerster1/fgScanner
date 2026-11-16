@@ -64,6 +64,12 @@ Franz stop: none
 - Then: Ctrl+PageDown/PageUp in PreviewKeyDown; the close decision moves into `PrepareToCloseAsync`; `ReloadStarting` hooked by the editor; empty picker text clears the date.
 - **Checkpoint:** full suite green, format clean; a cold-reader re-review of 4c+4d finds nothing new at CONFIRMED.
 
+## Prompt 4e: The 4d re-review (Revision D, D1–D6)
+Franz stop: none
+- Failing tests first: a failed blank does not erase what Propose filled (D2); a failure overtaken by a newer edit leaves nothing unsaved (D3).
+- Then: the reload's commit-and-flush loop runs right before the clear; Propose and apply-to-all save everything first; no empty failed entries; no page keys while a drop-down is open.
+- **Checkpoint:** full suite green, format clean.
+
 ## Prompt 5: Walk it, then document
 Franz stop: **yes**, Franz repeats the AC-7 walk himself and says when it ships.
 - Claude walks AC-7 by UI Automation and reports. Then FEATURE-PARITY.md, a CLAUDE.md line, a memory, the spec index row → Built.
@@ -81,3 +87,4 @@ Franz stop: **yes**, Franz repeats the AC-7 walk himself and says when it ships.
 | 2026-11-14 | 4b | No commit on a null selection (B5); the closing guard, the form disabled while flushing, a 10 s bound with a status line (B6); DatePicker text committed (B7); a failed write keeps the window open once with the reason (B8). Full suite **1,422 passed, 0 failed, 3 skipped** (FG Scanner closed, so the 19 station tests pass). |
 | 2026-11-14 | 5 (first walk) | AC-7 by UI Automation on a scratch copy of Jim's station: **0 of 20** values on the page typed for (page 1 held page 2's text, page 2 held page 5's; pages 3–5 untouched). Each Ctrl+PageDown left the page where it was; the Next button moved it. A cold-reader re-review of 27a92a1..243705c found 8 more → Revision C. |
 | 2026-11-16 | 4c, 4d | C9 cause: the form's ScrollViewer takes PageDown/PageUp before the window's KeyBinding, so the walk's data needed no probe (Franz stopped the GUI probe). Red first: 6 of the 10 new tests failed (batch failure, reload after failure, re-export retry, close counting, both page-key rows); the run then died on a stack overflow in the nested-reload test, the C7 bug recursing, so C1/C3-retry/C6/C7 were not seen red. Fixes: writes carry the edited fields only, merged per field; reload overlays failed values and keeps "Save failed"; the re-export result is checked (a locked `index.json` came back as an outcome, not an exception) and is owed until it succeeds; batch failure kept, reported and retried; `_reload` set before the reload runs; `ReloadStarting` commits the box; each close saves, and the second failure in a row leaves; page keys in PreviewKeyDown; an emptied date clears. RecordEditorSaveTests 27/27; full suite **1,434 passed, 0 failed, 3 skipped**; format clean. |
+| 2026-11-16 | 4d re-review, 4e | Cold reader on 243705c..8e993d4: no value lost in ordinary use; 3 CONFIRMED + 3 PLAUSIBLE → Revision D. Red first: D3 failed ("Save failed" with nothing unsaved). The D2 test first passed on the old code: a "failed" blank of a never-stored field is a no-op that EF never sends. Reworked so the failed write carries the blank with a real change; it then failed on the old code (proposed "1" erased to null) and passed with the fix. Suite **1,436 passed, 0 failed, 3 skipped**; format clean. |

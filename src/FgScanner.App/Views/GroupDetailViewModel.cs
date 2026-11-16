@@ -227,7 +227,6 @@ public sealed partial class GroupDetailViewModel : ObservableObject
 
     public Task ReloadRowsAsync()
     {
-        ReloadStarting?.Invoke();
         Task<Task> start;
         Task reload;
         lock (_writeLock)
@@ -254,9 +253,24 @@ public sealed partial class GroupDetailViewModel : ObservableObject
             // Already seen by that reload's own caller; this one still runs.
         }
 
-        // Every write carries the whole row, so a row reloaded before its queued write lands
-        // shows the old value — and the next edit on it writes that old value back (Revision B B3).
-        await FlushRowWritesAsync(retryFailed: false);
+        // A row reloaded before its queued write lands shows the old value (Revision B B3). The box
+        // being typed in is committed, and committed again after each wait, until nothing is
+        // queued: the clear then follows with no await between, so nothing typed meanwhile can be
+        // refreshed away (Revision C C6, Revision D D1).
+        while (true)
+        {
+            ReloadStarting?.Invoke();
+            lock (_writeLock)
+            {
+                if (!_draining && _pendingWrites.Count == 0)
+                {
+                    break;
+                }
+            }
+
+            await FlushRowWritesAsync(retryFailed: false);
+        }
+
         await ReloadRowsCoreAsync();
     }
 
@@ -478,6 +492,14 @@ public sealed partial class GroupDetailViewModel : ObservableObject
                 return;
             }
 
+            // Fills blanks only, so a queued or failed blank landing afterwards would erase the fill
+            // (Revision D D2): everything is saved first, and nothing is filled while a save fails.
+            if ((await FlushRowWritesAsync()).Failure is { } unsaved)
+            {
+                StatusText = $"Could not apply those values: {unsaved.Message} — a value could not be saved; press Save first.";
+                return;
+            }
+
             var filled = await _indexingService.ApplyValuesToAllAsync(Group.Id, values, overwrite: false);
             await ReloadRowsAsync();
             StatusText = filled == 0
@@ -642,9 +664,15 @@ public sealed partial class GroupDetailViewModel : ObservableObject
 
         try
         {
-            // A queued snapshot of a row with a blank DocNo landing after this fill would write the
-            // blank back over the proposed number (Revision B B3).
-            await FlushRowWritesAsync(retryFailed: false);
+            // A queued or failed blank DocNo landing after this fill would write the blank back
+            // over the proposed number (Revision B B3, Revision D D2), so everything is saved first —
+            // and nothing is filled while a value is still failing to save.
+            if ((await FlushRowWritesAsync()).Failure is { } unsaved)
+            {
+                StatusText = $"DocNo was not filled in: {unsaved.Message} — a value could not be saved; press Save, then Propose again.";
+                return;
+            }
+
             var filled = await _indexingService.FillBlankFieldAsync(
                 Group.Id, "DocNo",
                 rows.Zip(docNos)
@@ -1237,16 +1265,18 @@ public sealed partial class GroupDetailViewModel : ObservableObject
                 {
                     _lastWriteFailure = ex;
                     _pendingWrites.TryGetValue(documentId, out var newer);
-                    if (!_failedWrites.TryGetValue(documentId, out var kept))
-                    {
-                        _failedWrites[documentId] = kept = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-                    }
-
                     foreach (var (field, value) in values)
                     {
-                        // A field edited again since is already queued with its newer value.
+                        // A field edited again since is already queued with its newer value. An
+                        // entry left with no fields would read as "Save failed" with nothing unsaved
+                        // and send an empty write (Revision D D3), so one is only made for a field.
                         if (newer?.ContainsKey(field) != true)
                         {
+                            if (!_failedWrites.TryGetValue(documentId, out var kept))
+                            {
+                                _failedWrites[documentId] = kept = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+                            }
+
                             kept[field] = value;
                         }
                     }
