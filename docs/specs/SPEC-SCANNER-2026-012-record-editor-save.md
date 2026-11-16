@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Approved |
-| **Revision** | A (approved 2026-11-14) · B — 2026-11-14: the Prompt 4 review's 7 findings + 4 test gaps; no open items |
+| **Revision** | A (approved 2026-11-14) · B — 2026-11-14: the Prompt 4 review's 7 findings + 4 test gaps; no open items · C — 2026-11-16: the 4b re-review's 8 findings + the AC-7 walk's page-key bug; no open items |
 | **Tier** | Patch |
 | **Author** | Claude, for Franz Gerster |
 | **Date** | 2026-11-14 |
@@ -141,6 +141,31 @@ recommendation, on every question, and no section changed as a result:
 > **AC-9**: A reload of any kind never shows a value older than one typed before it.
 > *Proven by:* `Any_reload_waits_for_queued_row_writes`
 > **AC-10**: Closing with a failing write keeps the window open with the reason; a second Close leaves. *Manual (AC-7 walk).*
+
+**Revision C — the Prompt 4b re-review and the first AC-7 walk** (2026-11-16). A cold-reader
+subagent reviewed `git diff 27a92a1..243705c`. Claude's AC-7 walk (UI Automation, a scratch copy
+of Jim's station) put **0 of 20** values on the page they were typed for. Every finding was
+checked against the code; all hold. None is spec-silent, so there are no open items.
+
+| # | Finding (file:line) | Kind | Fix | Prompt |
+|---|---|---|---|---|
+| C1 | A failed snapshot retried later carries the whole row, so it writes old values over newer ones stored since, e.g. Propose's DocNo (`GroupDetailViewModel` RetryFailedWrites, PersistRow) | bug against §10 AC-3 | A write carries **only the fields edited**, merged per field; a retried field never beats a newer edit of it | 4c |
+| C2 | A reload after a failure shows the stored (old) value, so the screen contradicts "the typed value stays", and its status line hides the failure (`ReloadRowsCoreAsync`) | bug against AC-5 | The reload lays failed values back over the rows, and the status keeps "Save failed" while any remain | 4c |
+| C3 | `_mayClose` stays true after one kept-open close, so every later close skips the commit and the flush (`RecordEditorWindow.xaml.cs` OnClosing) | bug against B8 | Each close commits and flushes; only the second *failure in a row* leaves without saving; a good Save resets it | 4d |
+| C4 | A failed re-export of a committed group is never tried again (`ReexportIfCommittedAsync`) | bug against AC-6 / §02 | The re-export is owed until one succeeds, and is retried at the next flush | 4c |
+| C5 | A failed batch save is invisible to Save and close (`PersistBatchFieldsAsync` catches everything) | bug against AC-5 | The failure is kept, reported by the flush, and the batch save retried at the next flush | 4c |
+| C6 | A background reload (OCR, AI) throws away text half-typed in a box: the form rebinds and refreshes it (`ReloadRowsAsync`; B5 removed the commit on null) | bug against §02 | A reload asks the editor to commit the box first (`ReloadStarting`) | 4d |
+| C7 | A reload started inside another's synchronous part chains after the wrong task, so two interleave (`ReloadRowsAsync`) | bug against B2 | `_reload` is set before the reload starts running (a cold task run synchronously) | 4c |
+| C8 | Clearing a date's text is not committed by Ctrl+PageDown/Esc (`CommitFocusedBox`) | bug against AC-2 | Empty picker text clears the date | 4d |
+| C9 | **Ctrl+PageDown/PageUp do nothing while the cursor is in a form box**: the form's ScrollViewer takes PageDown/PageUp before the window's KeyBinding sees them, so the operator types the next page's values over the page still on screen. This matches Franz's "edits are not saved" (AC-7 walk: page 1 held page 2's text, page 2 held page 5's) | bug against AC-1 | The window handles Ctrl+PageDown/PageUp in PreviewKeyDown, before any control | 4d |
+
+**Prompt 4c, the queue (C1, C2, C4, C5, C7).** *My call:* as in the table.
+**Prompt 4d, the window (C3, C6, C8, C9).** *My call:* as in the table.
+
+> **AC-11**: A failed write retried after Propose filled the DocNo leaves the proposed DocNo.
+> *Proven by:* `A_retried_write_never_overwrites_a_newer_value`
+> **AC-12**: Ctrl+PageDown and Ctrl+PageUp change page wherever focus is. *Proven by:*
+> `Page_keys_reach_the_window_from_a_form_box`, then the AC-7 walk.
 
 ## 10 · Acceptance criteria
 

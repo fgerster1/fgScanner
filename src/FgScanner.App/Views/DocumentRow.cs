@@ -53,8 +53,11 @@ public sealed class RowValues(IReadOnlyList<FieldDefinition> fields) : INotifyPr
 
     public event EventHandler<DataErrorsChangedEventArgs>? ErrorsChanged;
 
-    /// <summary>Raised after a cell value changes, so the VM can persist the row.</summary>
-    public event Action? ValueChanged;
+    /// <summary>
+    /// Raised after a cell value changes, with the field's name, so the VM writes that field. A
+    /// write of the whole row put back, on a retry, values stored since by another path (Revision C C1).
+    /// </summary>
+    public event Action<string>? ValueChanged;
 
     public bool HasErrors => _errors.Count > 0;
 
@@ -68,7 +71,7 @@ public sealed class RowValues(IReadOnlyList<FieldDefinition> fields) : INotifyPr
             _values[fieldName] = value;
             Revalidate(fieldName);
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs($"Item[{fieldName}]"));
-            ValueChanged?.Invoke();
+            ValueChanged?.Invoke(fieldName);
         }
     }
 

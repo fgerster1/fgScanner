@@ -7,10 +7,10 @@
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         views:DialogFit.KeepOnScreen="True"
         Loaded="OnLoaded" Closing="OnClosing" PreviewKeyDown="OnPreviewKeyDown">
-    <!-- A modal window does not receive the main window's shortcuts, so it declares its own (§05 N8). -->
+    <!-- A modal window does not receive the main window's shortcuts, so it declares its own (§05 N8).
+         Ctrl+PageDown/PageUp are read in OnPreviewKeyDown instead: as KeyBindings they never arrived
+         from a form box, because the form's ScrollViewer takes PageDown/PageUp first. -->
     <Window.InputBindings>
-        <KeyBinding Modifiers="Ctrl" Key="PageDown" Command="{Binding NextPageCommand}" />
-        <KeyBinding Modifiers="Ctrl" Key="PageUp" Command="{Binding PreviousPageCommand}" />
         <KeyBinding Modifiers="Ctrl" Key="Z" Command="{Binding UndoCommand}" />
         <KeyBinding Modifiers="Ctrl" Key="Y" Command="{Binding RedoCommand}" />
         <KeyBinding Modifiers="Ctrl" Key="S" Command="{Binding SaveCommand}" />

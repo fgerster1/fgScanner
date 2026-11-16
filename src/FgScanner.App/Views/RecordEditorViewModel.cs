@@ -35,6 +35,7 @@ public sealed partial class RecordEditorViewModel : ObservableObject, IDisposabl
         _detail.PropertyChanged += OnDetailPropertyChanged;
         _detail.Rows.CollectionChanged += OnRowsChanged;
         _detail.SchemaLoaded += BuildFormFields;
+        _detail.ReloadStarting += OnReloadStarting;
         BuildFormFields();
 
         if (_detail.SelectedRow is null && Rows.Count > 0)
@@ -126,19 +127,34 @@ public sealed partial class RecordEditorViewModel : ObservableObject, IDisposabl
     /// </summary>
     public Action? CommitPendingEdit { get; set; }
 
-    /// <summary>Esc, Close and the window's × all come here before the window goes.</summary>
-    public async Task<GroupDetailViewModel.WriteDrain> PrepareToCloseAsync()
+    /// <summary>Set when a close was refused for a failed write; the next failing close then goes.</summary>
+    private bool _toldCloseFailed;
+
+    /// <summary>
+    /// Esc, Close and the window's × all come here before the window goes, every time — a close
+    /// after a refused one still commits and saves (Revision C C3). True when the window may close.
+    /// </summary>
+    public async Task<bool> PrepareToCloseAsync()
     {
         CommitPendingEdit?.Invoke();
         var drain = await _detail.FlushPendingWritesAsync();
-        if (drain.Failure is { } failure)
+        if (drain.Failure is not { } failure)
         {
-            // Franz, Revision B B8: the window stays open and says why.
-            StatusText = $"Save failed: {failure.Message} — press Save to try again, or Close again to leave without it.";
+            return true;
         }
 
-        return drain;
+        if (_toldCloseFailed)
+        {
+            return true; // told, and closed again: the operator's decision to leave
+        }
+
+        // Franz, Revision B B8: the window stays open and says why.
+        _toldCloseFailed = true;
+        StatusText = $"Save failed: {failure.Message} — press Save to try again, or Close again to leave without it.";
+        return false;
     }
+
+    private void OnReloadStarting() => CommitPendingEdit?.Invoke();
 
     /// <summary>
     /// Writes everything now and shows it back from the database (SPEC-SCANNER-2026-012). Values
@@ -156,6 +172,8 @@ public sealed partial class RecordEditorViewModel : ObservableObject, IDisposabl
             return;
         }
 
+        // A new failure after this deserves its own warning before a close goes without it.
+        _toldCloseFailed = false;
         await _detail.ReloadRowsAsync();
         var pages = drain.PagesWritten == 1 ? "1 page" : $"{drain.PagesWritten} pages";
         StatusText = string.Create(CultureInfo.InvariantCulture, $"Saved {DateTime.Now:HH:mm} — {pages} written");
@@ -226,6 +244,7 @@ public sealed partial class RecordEditorViewModel : ObservableObject, IDisposabl
         _detail.PropertyChanged -= OnDetailPropertyChanged;
         _detail.Rows.CollectionChanged -= OnRowsChanged;
         _detail.SchemaLoaded -= BuildFormFields;
+        _detail.ReloadStarting -= OnReloadStarting;
         foreach (var field in BatchFormFields.Concat(RowFormFields))
         {
             field.Dispose();

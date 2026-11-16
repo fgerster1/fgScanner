@@ -76,9 +76,18 @@ public sealed class RecordEditorSaveTests : IDisposable
 
         public int Count => Volatile.Read(ref _count);
 
+        /// <summary>Fails the batch save (the group's own bag), leaving row writes alone.</summary>
+        public bool FailBatch { get; set; }
+
         public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
+            if (FailBatch && eventData.Context is { } batchContext
+                && batchContext.ChangeTracker.Entries<Group>().Any(e => e.State == EntityState.Modified))
+            {
+                throw new IOException("disk is full");
+            }
+
             if (eventData.Context is { } context && WritesDocumentFields(context))
             {
                 var number = Interlocked.Increment(ref _count);
@@ -476,4 +485,209 @@ public sealed class RecordEditorSaveTests : IDisposable
         Assert.Contains("\"v5\"", json, StringComparison.Ordinal);
         Assert.DoesNotContain("\"v1\"", json, StringComparison.Ordinal);
     }
+
+    private async Task<string?> StoredBatchAsync(GroupDetailViewModel vm)
+    {
+        await using var db = new FgScannerDbContext(DbBootstrapper.BuildOptions(_dbPath));
+        var group = await db.Groups.SingleAsync(g => g.Id == vm.Group.Id, TestContext.Current.CancellationToken);
+        return group.BatchFieldsJson;
+    }
+
+    private async Task ExportJsonAsync(GroupDetailViewModel vm)
+    {
+        await using var db = new FgScannerDbContext(DbBootstrapper.BuildOptions(_dbPath));
+        var profile = await db.Profiles.SingleAsync(p => p.Id == vm.Group.ProfileId, TestContext.Current.CancellationToken);
+        profile.ExportJson = true;
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>
+    /// Revision C C1 (AC-11): a failed write carried the whole row, so retried after Propose had
+    /// filled the DocNo it wrote the blank back. A write carries only what was edited.
+    /// </summary>
+    [Fact]
+    public async Task A_retried_write_never_overwrites_a_newer_value()
+    {
+        var vm = await CreateGroupAsync(1);
+        vm.SelectedRow = vm.Rows[0];
+        using var editor = new RecordEditorViewModel(vm);
+        _gate.Fail = true;
+        Field(editor, "Vendor").Value = "typed";
+        await editor.SaveCommand.ExecuteAsync(null);
+        Assert.StartsWith("Save failed", editor.StatusText, StringComparison.Ordinal);
+
+        _gate.Fail = false;
+        // What Propose does while the failed write waits: a value stored by another path.
+        await _indexingService.MergeFieldValuesAsync(
+            vm.Rows[0].DocumentId, new Dictionary<string, string?> { ["Notes"] = "proposed" }, TestContext.Current.CancellationToken);
+        await editor.SaveCommand.ExecuteAsync(null);
+
+        Assert.Equal("typed", await StoredAsync(vm, 0, "Vendor"));
+        Assert.Equal("proposed", await StoredAsync(vm, 0, "Notes"));
+    }
+
+    /// <summary>
+    /// Revision C C2: OCR finishing reloads the rows. After a failed write that showed the old
+    /// value — the screen said the typed value was gone — and the status line forgot the failure.
+    /// </summary>
+    [Fact]
+    public async Task A_reload_after_a_failure_still_shows_the_typed_value()
+    {
+        var vm = await CreateGroupAsync(1);
+        vm.SelectedRow = vm.Rows[0];
+        using var editor = new RecordEditorViewModel(vm);
+        _gate.Fail = true;
+        Field(editor, "Vendor").Value = "typed";
+        await editor.SaveCommand.ExecuteAsync(null);
+
+        await vm.ReloadRowsAsync();
+
+        Assert.Equal("typed", vm.Rows[0].Values["Vendor"]);
+        Assert.StartsWith("Save failed", editor.StatusText, StringComparison.Ordinal);
+
+        _gate.Fail = false;
+        Field(editor, "Notes").Value = "later";
+        await vm.FlushPendingWritesAsync();
+        Assert.Equal("typed", await StoredAsync(vm, 0, "Vendor"));
+        Assert.Equal("later", await StoredAsync(vm, 0, "Notes"));
+    }
+
+    /// <summary>Revision C C4: a re-export that failed was never tried again, so the portal's copy stayed old.</summary>
+    [Fact]
+    public async Task A_failed_reexport_is_retried_by_the_next_flush()
+    {
+        var vm = await CreateGroupAsync(1);
+        await ExportJsonAsync(vm);
+        vm.Group.State = GroupState.Committed;
+        vm.SelectedRow = vm.Rows[0];
+        using var editor = new RecordEditorViewModel(vm);
+        Field(editor, "Vendor").Value = "v1";
+        await vm.FlushPendingWritesAsync();
+        var exported = Directory.GetFiles(vm.Group.DirectoryPath, "index.json", SearchOption.AllDirectories).Single();
+
+        using (new FileStream(exported, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Field(editor, "Vendor").Value = "v2";
+            Assert.NotNull((await vm.FlushPendingWritesAsync()).Failure);
+        }
+
+        Assert.Null((await vm.FlushPendingWritesAsync()).Failure);
+        var json = await File.ReadAllTextAsync(exported, TestContext.Current.CancellationToken);
+        Assert.Contains("\"v2\"", json, StringComparison.Ordinal);
+    }
+
+    /// <summary>Revision C C5: a batch save that failed said nothing to Save, which then reported "Saved".</summary>
+    [Fact]
+    public async Task A_failed_batch_save_is_reported_and_retried()
+    {
+        var vm = await CreateGroupAsync(1);
+        vm.SelectedRow = vm.Rows[0];
+        using var editor = new RecordEditorViewModel(vm);
+        _gate.FailBatch = true;
+        vm.BatchFields.Single(b => b.Field.Name == "Box").Value = "7";
+        await editor.SaveCommand.ExecuteAsync(null);
+        Assert.StartsWith("Save failed", editor.StatusText, StringComparison.Ordinal);
+
+        _gate.FailBatch = false;
+        await editor.SaveCommand.ExecuteAsync(null);
+
+        Assert.StartsWith("Saved ", editor.StatusText, StringComparison.Ordinal);
+        Assert.Contains("\"7\"", await StoredBatchAsync(vm), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Revision C C7: a reload started inside another's first synchronous step (the grid's reset)
+    /// chained after the wrong task, and the two filled the grid together.
+    /// </summary>
+    [Fact]
+    public async Task A_reload_started_during_a_reload_runs_after_it()
+    {
+        var vm = await CreateGroupAsync(2);
+        Task? nested = null;
+        var resets = 0;
+        vm.Rows.CollectionChanged += (_, e) =>
+        {
+            // Counted before the call: run inside this reset, a nested reload's own reset recursed.
+            if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset && ++resets == 1)
+            {
+                nested = vm.ReloadRowsAsync();
+            }
+        };
+
+        await vm.ReloadRowsAsync();
+        await nested!;
+
+        Assert.Equal(2, vm.Rows.Count);
+    }
+
+    /// <summary>
+    /// Revision C C3: after one close kept the window open, every later close skipped the commit
+    /// and the flush. Each close saves; only a second failure in a row leaves without it.
+    /// </summary>
+    [Fact]
+    public async Task Closing_again_after_a_failed_close_still_saves()
+    {
+        var vm = await CreateGroupAsync(1);
+        vm.SelectedRow = vm.Rows[0];
+        using var editor = new RecordEditorViewModel(vm);
+        _gate.Fail = true;
+        Field(editor, "Vendor").Value = "typed";
+        Assert.False(await editor.PrepareToCloseAsync());
+        Assert.StartsWith("Save failed", editor.StatusText, StringComparison.Ordinal);
+
+        _gate.Fail = false;
+        editor.CommitPendingEdit = () => Field(editor, "Notes").Value = "later";
+
+        Assert.True(await editor.PrepareToCloseAsync());
+        Assert.Equal("typed", await StoredAsync(vm, 0, "Vendor"));
+        Assert.Equal("later", await StoredAsync(vm, 0, "Notes"));
+    }
+
+    /// <summary>Revision B B8 kept: told once, the second failing close leaves; a good Save starts the count again.</summary>
+    [Fact]
+    public async Task A_second_failing_close_leaves_and_a_good_save_resets_it()
+    {
+        var vm = await CreateGroupAsync(1);
+        vm.SelectedRow = vm.Rows[0];
+        using var editor = new RecordEditorViewModel(vm);
+        _gate.Fail = true;
+        Field(editor, "Vendor").Value = "typed";
+        Assert.False(await editor.PrepareToCloseAsync());
+
+        _gate.Fail = false;
+        await editor.SaveCommand.ExecuteAsync(null);
+        _gate.Fail = true;
+        Field(editor, "Notes").Value = "x";
+        Assert.False(await editor.PrepareToCloseAsync()); // told again: this is a new failure
+        Assert.True(await editor.PrepareToCloseAsync());
+    }
+
+    /// <summary>Revision C C6: OCR or AI finishing reloaded the rows and threw away text half-typed in a box.</summary>
+    [Fact]
+    public async Task A_reload_commits_the_box_first()
+    {
+        var vm = await CreateGroupAsync(1);
+        vm.SelectedRow = vm.Rows[0];
+        using var editor = new RecordEditorViewModel(vm);
+        editor.CommitPendingEdit = () => Field(editor, "Vendor").Value = "half";
+
+        await vm.ReloadRowsAsync();
+
+        Assert.Equal("half", vm.Rows[0].Values["Vendor"]);
+        Assert.Equal("half", await StoredAsync(vm, 0, "Vendor"));
+    }
+
+    /// <summary>
+    /// Revision C C9 (AC-12): the form's ScrollViewer took Ctrl+PageDown before the window's
+    /// KeyBinding saw it, so from a box the page never changed and the next page's values were typed
+    /// over this one. The window now reads the key on the way down, before any control.
+    /// </summary>
+    [Theory]
+    [InlineData(System.Windows.Input.Key.PageDown, System.Windows.Input.ModifierKeys.Control, 1)]
+    [InlineData(System.Windows.Input.Key.PageUp, System.Windows.Input.ModifierKeys.Control, -1)]
+    [InlineData(System.Windows.Input.Key.PageDown, System.Windows.Input.ModifierKeys.None, 0)]
+    [InlineData(System.Windows.Input.Key.PageDown, System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Shift, 0)]
+    public void Page_keys_reach_the_window_from_a_form_box(
+        System.Windows.Input.Key key, System.Windows.Input.ModifierKeys modifiers, int step) =>
+        Assert.Equal(step, FgScanner.App.Views.Dialogs.RecordEditorWindow.PageStep(key, modifiers));
 }

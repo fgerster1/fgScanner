@@ -218,13 +218,29 @@ public sealed partial class GroupDetailViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// Raised before a reload replaces the rows, so the record editor can commit the box being typed
+    /// in: OCR and AI reload on finishing, and the rebound form would refresh the box from the new
+    /// row and throw the half-typed text away (Revision C C6).
+    /// </summary>
+    public event Action? ReloadStarting;
+
     public Task ReloadRowsAsync()
     {
+        ReloadStarting?.Invoke();
+        Task<Task> start;
+        Task reload;
         lock (_writeLock)
         {
-            _reload = ReloadAfterAsync(_reload);
-            return _reload;
+            // Recorded before it runs: its first steps run on this call, and a reload started from
+            // inside them (the grid's reset) must chain after this one, not beside it (Revision C C7).
+            var previous = _reload;
+            start = new Task<Task>(() => ReloadAfterAsync(previous));
+            reload = _reload = start.Unwrap();
         }
+
+        start.RunSynchronously();
+        return reload;
     }
 
     private async Task ReloadAfterAsync(Task previous)
@@ -264,6 +280,14 @@ public sealed partial class GroupDetailViewModel : ObservableObject
         var indexFields = Fields
             .Select(f => f.ToIndexFieldDef())
             .ToList();
+        // A failed write is still the operator's value: shown from the database instead, the screen
+        // said it was gone, and nothing told them otherwise (Revision C C2).
+        Dictionary<Guid, Dictionary<string, string?>> unsaved;
+        lock (_writeLock)
+        {
+            unsaved = _failedWrites.ToDictionary(kv => kv.Key, kv => new Dictionary<string, string?>(kv.Value, StringComparer.OrdinalIgnoreCase));
+        }
+
         var sequence = 0;
         foreach (var page in pages)
         {
@@ -272,7 +296,19 @@ public sealed partial class GroupDetailViewModel : ObservableObject
             var documentValues = storedValues.TryGetValue(page.DocumentId, out var stored)
                 ? stored
                 : new Dictionary<string, string?>();
-            values.Load(BatchFieldMerge.Effective(indexFields, batchValues, documentValues));
+            var effective = BatchFieldMerge.Effective(indexFields, batchValues, documentValues);
+            if (unsaved.TryGetValue(page.DocumentId, out var typed))
+            {
+                var shown = new Dictionary<string, string?>(effective, StringComparer.OrdinalIgnoreCase);
+                foreach (var (field, value) in typed)
+                {
+                    shown[field] = value;
+                }
+
+                effective = shown;
+            }
+
+            values.Load(effective);
 
             var documentRow = new DocumentRow
             {
@@ -290,14 +326,27 @@ public sealed partial class GroupDetailViewModel : ObservableObject
                 AiDescription = page.AiDescription,
                 Values = values,
             };
-            values.ValueChanged += () => PersistRow(documentRow);
+            values.ValueChanged += field => PersistRow(documentRow, field);
             Rows.Add(documentRow);
         }
 
         RestoreSelection(selectedPages, focusedPage);
-        StatusText = Group.State == GroupState.Committed
-            ? $"{Rows.Count} page(s) · Committed."
-            : $"{Rows.Count} page(s) · Open — not committed yet.";
+        StatusText = UnsavedFailure() is { } failure
+            ? $"Save failed: {failure.Message} — press Save to try again."
+            : Group.State == GroupState.Committed
+                ? $"{Rows.Count} page(s) · Committed."
+                : $"{Rows.Count} page(s) · Open — not committed yet.";
+    }
+
+    /// <summary>The failure behind a value not yet in the database, if one is waiting to be retried.</summary>
+    private Exception? UnsavedFailure()
+    {
+        lock (_writeLock)
+        {
+            return (_failedWrites.Count > 0 ? _lastWriteFailure : null)
+                ?? (_reexportOwed ? _lastWriteFailure : null)
+                ?? _batchFailure;
+        }
     }
 
     /// <summary>
@@ -964,9 +1013,9 @@ public sealed partial class GroupDetailViewModel : ObservableObject
         return string.Join(" ", parts);
     }
 
-    // Row writes go through one queue per group (SPEC-SCANNER-2026-012). Each write carries the
-    // whole row, so two in flight at once let the older one land last and put an old value back —
-    // which is how typed values went missing. Newer snapshots of a row replace a queued one.
+    // Row writes go through one queue per group (SPEC-SCANNER-2026-012). Two writes in flight at
+    // once let the older land last and put an old value back — which is how typed values went
+    // missing. Each write carries only the fields edited, newest value per field (Revision C C1).
     private readonly Lock _writeLock = new();
     private readonly Dictionary<Guid, Dictionary<string, string?>> _pendingWrites = [];
     private Task<WriteDrain> _drain = Task.FromResult(new WriteDrain(0, null));
@@ -991,18 +1040,34 @@ public sealed partial class GroupDetailViewModel : ObservableObject
     // interleaved left every page in the grid twice. Each reload runs after the one before it.
     private Task _reload = Task.CompletedTask;
 
+    // The last row-write or re-export failure, for the status line a reload writes (Revision C C2).
+    private Exception? _lastWriteFailure;
+
+    // A committed group whose re-export failed still owes one (Revision C C4): its row writes
+    // landed, so nothing else would ever export them. Retried at the next flush, like a failed write.
+    private bool _reexportOwed;
+    private bool _reexportRetry;
+
+    // The batch save's failure, kept: it caught everything, so Save said "Saved" (Revision C C5).
+    private Exception? _batchFailure;
+
     /// <summary>
     /// Completes once every row write queued so far has landed, including any queued while it
     /// waits, and the batch save in flight with them. Save and closing the record editor wait on
-    /// this. Writes that failed before are tried again first.
+    /// this. Writes, re-exports and batch saves that failed before are tried again first.
     /// </summary>
     public async Task<WriteDrain> FlushPendingWritesAsync()
     {
         var rows = await FlushRowWritesAsync();
+        if (_batchFailure is not null)
+        {
+            _batchSave = PersistBatchFieldsAfterAsync(_batchSave);
+        }
+
         await _batchSave;
         // A batch save reloads, and a row edited during that reload queued a write of its own.
         var after = await FlushRowWritesAsync(retryFailed: false);
-        return new WriteDrain(rows.PagesWritten + after.PagesWritten, rows.Failure ?? after.Failure);
+        return new WriteDrain(rows.PagesWritten + after.PagesWritten, rows.Failure ?? after.Failure ?? _batchFailure);
     }
 
     /// <summary>
@@ -1041,52 +1106,66 @@ public sealed partial class GroupDetailViewModel : ObservableObject
     {
         lock (_writeLock)
         {
-            if (_failedWrites.Count == 0)
-            {
-                return;
-            }
-
-            foreach (var (documentId, values) in _failedWrites)
-            {
-                // A newer edit of the same row already carries everything this one did.
-                _pendingWrites.TryAdd(documentId, values);
-            }
-
-            _failedWrites.Clear();
+            RequeueFailedLocked();
+            _reexportRetry |= _reexportOwed;
             StartDrainLocked();
         }
     }
 
+    /// <summary>
+    /// Failed fields go back on the queue under any newer edit of the same field — the newer
+    /// value is the operator's latest, and the failed one must never land after it.
+    /// </summary>
+    private void RequeueFailedLocked()
+    {
+        foreach (var (documentId, failed) in _failedWrites)
+        {
+            var queued = QueuedLocked(documentId);
+            foreach (var (field, value) in failed)
+            {
+                queued.TryAdd(field, value);
+            }
+        }
+
+        _failedWrites.Clear();
+    }
+
+    private Dictionary<string, string?> QueuedLocked(Guid documentId)
+    {
+        if (!_pendingWrites.TryGetValue(documentId, out var queued))
+        {
+            _pendingWrites[documentId] = queued = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        return queued;
+    }
+
     private void StartDrainLocked()
     {
-        if (!_draining && _pendingWrites.Count > 0)
+        if (!_draining && (_pendingWrites.Count > 0 || _reexportRetry))
         {
             _draining = true;
             _drain = DrainAsync();
         }
     }
 
-    private void PersistRow(DocumentRow row)
+    private void PersistRow(DocumentRow row, string field)
     {
         // The grid renders a batch field's merged value (ReloadRowsAsync), but the row does not
         // own it — writing it into Document.CustomFieldsJson would leave a private copy that
         // could drift from the group's bag, the one place a batch value is meant to live.
-        // Snapshotted here, on the thread that made the edit, so the queue never reads a row the
-        // grid is still writing.
-        var rowOnlyValues = row.Values.Snapshot()
-            .Where(kv => Fields.FirstOrDefault(f =>
-                string.Equals(f.Name, kv.Key, StringComparison.OrdinalIgnoreCase))?.Scope != FieldScope.Batch)
-            .ToDictionary(kv => kv.Key, kv => kv.Value);
+        if (Fields.FirstOrDefault(f => string.Equals(f.Name, field, StringComparison.OrdinalIgnoreCase))?.Scope == FieldScope.Batch)
+        {
+            return;
+        }
+
+        // Read here, on the thread that made the edit, so the queue never reads a row the grid is
+        // still writing.
+        var value = row.Values[field];
         lock (_writeLock)
         {
-            _pendingWrites[row.DocumentId] = rowOnlyValues;
-            _failedWrites.Remove(row.DocumentId); // this snapshot is newer and carries its values
-            foreach (var (documentId, values) in _failedWrites)
-            {
-                _pendingWrites.TryAdd(documentId, values);
-            }
-
-            _failedWrites.Clear();
+            RequeueFailedLocked();
+            QueuedLocked(row.DocumentId)[field] = value;
             StartDrainLocked();
         }
     }
@@ -1105,7 +1184,7 @@ public sealed partial class GroupDetailViewModel : ObservableObject
             Dictionary<string, string?> values;
             lock (_writeLock)
             {
-                if (_pendingWrites.Count == 0 && writtenSinceExport == 0)
+                if (_pendingWrites.Count == 0 && writtenSinceExport == 0 && !_reexportRetry)
                 {
                     _draining = false;
                     return new WriteDrain(written, failure);
@@ -1115,6 +1194,7 @@ public sealed partial class GroupDetailViewModel : ObservableObject
                 {
                     documentId = Guid.Empty;
                     values = [];
+                    _reexportRetry = false;
                 }
                 else
                 {
@@ -1155,9 +1235,20 @@ public sealed partial class GroupDetailViewModel : ObservableObject
                 StatusText = $"Save failed: {ex.Message}";
                 lock (_writeLock)
                 {
-                    if (!_pendingWrites.ContainsKey(documentId))
+                    _lastWriteFailure = ex;
+                    _pendingWrites.TryGetValue(documentId, out var newer);
+                    if (!_failedWrites.TryGetValue(documentId, out var kept))
                     {
-                        _failedWrites[documentId] = values;
+                        _failedWrites[documentId] = kept = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+                    }
+
+                    foreach (var (field, value) in values)
+                    {
+                        // A field edited again since is already queued with its newer value.
+                        if (newer?.ContainsKey(field) != true)
+                        {
+                            kept[field] = value;
+                        }
                     }
                 }
             }
@@ -1168,19 +1259,46 @@ public sealed partial class GroupDetailViewModel : ObservableObject
     {
         if (Group.State != GroupState.Committed)
         {
+            lock (_writeLock)
+            {
+                _reexportOwed = false;
+            }
+
             return;
         }
 
         try
         {
-            await _indexingService.ReexportAsync(Group.Id);
+            // The exporter reports a file it could not write rather than throwing, so a locked
+            // index.json used to count as a re-export done (Revision C C4).
+            ThrowIfFailed(await _indexingService.ReexportAsync(Group.Id));
+            lock (_writeLock)
+            {
+                _reexportOwed = false;
+            }
+
             Log.Debug("Re-exported group {Group} after row writes", Group.Id);
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Re-exporting group {Group} after row writes", Group.Id);
+            lock (_writeLock)
+            {
+                _reexportOwed = true;
+                _lastWriteFailure = ex;
+            }
+
             failed(ex);
             StatusText = $"Save failed: {ex.Message}";
+        }
+    }
+
+    private static void ThrowIfFailed(ExportResult export)
+    {
+        if (!export.AllSucceeded)
+        {
+            throw new IOException(
+                export.Results.FirstOrDefault(r => r.Outcome != ExportOutcome.Success)?.Message ?? "The index files could not be written.");
         }
     }
 
@@ -1196,17 +1314,19 @@ public sealed partial class GroupDetailViewModel : ObservableObject
                 .Where(f => !string.IsNullOrEmpty(f.Value))
                 .ToDictionary(f => f.Field.Name, f => (string?)f.Value);
             await _indexingService.SetBatchFieldValuesAsync(Group.Id, values);
+            _batchFailure = null; // before the reload, whose status line reads it
             Group.BatchFieldsJson = JsonSerializer.Serialize(values);
             // The reload waits for queued row writes itself (Revision B B3).
             await ReloadRowsAsync();
             if (Group.State == GroupState.Committed)
             {
-                await _indexingService.ReexportAsync(Group.Id);
+                ThrowIfFailed(await _indexingService.ReexportAsync(Group.Id));
             }
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Persisting batch fields for {Group}", Group.Name);
+            _batchFailure = ex;
             StatusText = $"Save failed: {ex.Message}";
         }
     }

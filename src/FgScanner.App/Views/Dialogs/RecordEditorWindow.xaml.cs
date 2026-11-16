@@ -61,6 +61,21 @@ public partial class RecordEditorWindow : Window
     /// </summary>
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        // Read on the way down, before any control: as a KeyBinding the page keys never arrived
+        // from a form box — the form's ScrollViewer takes PageDown/PageUp for itself — so the page
+        // stayed put and the next page's values were typed over this one (Revision C C9).
+        if (PageStep(e.Key, Keyboard.Modifiers) is var step and not 0)
+        {
+            var command = step > 0 ? _editor.NextPageCommand : _editor.PreviousPageCommand;
+            if (command.CanExecute(null))
+            {
+                command.Execute(null);
+            }
+
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key != Key.Delete || EditingText() || FocusIsInTheForm())
         {
             return;
@@ -73,6 +88,15 @@ public partial class RecordEditorWindow : Window
 
         e.Handled = true;
     }
+
+    /// <summary>+1 for Ctrl+PageDown, -1 for Ctrl+PageUp, 0 for any other key.</summary>
+    public static int PageStep(Key key, ModifierKeys modifiers) =>
+        modifiers != ModifierKeys.Control ? 0 : key switch
+        {
+            Key.PageDown => 1,
+            Key.PageUp => -1,
+            _ => 0,
+        };
 
     private static bool EditingText() =>
         Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase;
@@ -93,11 +117,22 @@ public partial class RecordEditorWindow : Window
     /// </summary>
     private void CommitFocusedBox()
     {
+        // A reload asks too (ReloadStarting), and the focus belongs to this window's thread.
+        if (!Dispatcher.CheckAccess())
+        {
+            return;
+        }
+
         if (Keyboard.FocusedElement is DependencyObject focused && FindAncestor<DatePicker>(focused) is { } picker)
         {
             // A typed date sits in the picker's own box, which has no binding to update; the picker
             // only parses it when it loses focus, and Ctrl+PageDown and Esc never take it (B7).
-            if (DateTime.TryParse(picker.Text, CultureInfo.CurrentCulture, DateTimeStyles.None, out var typed))
+            // Emptied, it clears the date (Revision C C8); text that is not a date is left alone.
+            if (string.IsNullOrWhiteSpace(picker.Text))
+            {
+                picker.SelectedDate = null;
+            }
+            else if (DateTime.TryParse(picker.Text, CultureInfo.CurrentCulture, DateTimeStyles.None, out var typed))
             {
                 picker.SelectedDate = typed;
             }
@@ -127,15 +162,18 @@ public partial class RecordEditorWindow : Window
     /// <summary>The flush before closing is running; a second Esc or × waits for it rather than starting another.</summary>
     private bool _closing;
 
-    /// <summary>Set once the writes have landed — or the operator has been told they did not and closed again.</summary>
+    /// <summary>Set only on the way out, so the Close() that follows the saving goes straight through.</summary>
     private bool _mayClose;
 
+    /// <summary>Set when a close was kept open for a slow or broken save; the next such close goes.</summary>
+    private bool _toldNotSaved;
+
     /// <summary>
-    /// Esc, Close and the window's × all come here. Closing waits for the queued writes, so the
-    /// Groups grid the operator returns to shows what was typed rather than what was there before.
+    /// Esc, Close and the window's × all come here, every time: each close commits the box and
+    /// waits for the queued writes, so the Groups grid the operator returns to shows what was typed.
     /// The form is disabled meanwhile, because text typed during the wait would be lost with the
     /// window. A failed write, or one still running after 10 seconds, keeps the window open with
-    /// the reason (Franz, Revision B B8); closing again then goes.
+    /// the reason (Franz, Revision B B8); a second close that fails the same way goes.
     /// </summary>
     private async void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
@@ -152,28 +190,34 @@ public partial class RecordEditorWindow : Window
 
         _closing = true;
         PaneGrid.IsEnabled = false;
-        var keepOpen = false;
+        var leave = false;
         try
         {
             var prepare = _editor.PrepareToCloseAsync();
             if (await Task.WhenAny(prepare, Task.Delay(TimeSpan.FromSeconds(10))) != prepare)
             {
+                leave = _toldNotSaved;
+                _toldNotSaved = true;
                 _editor.StatusText = "Still saving — the database is busy (a backup or OCR may be running). "
                     + "Close again to leave; the values stay queued and are written when it is free.";
-                keepOpen = true;
             }
-            else if ((await prepare).Failure is not null)
+            else
             {
-                keepOpen = true;
+                // The editor decides a failed write: it keeps the window open once and says why.
+                leave = await prepare;
             }
 
-            await SaveLayoutAsync();
+            if (leave)
+            {
+                await SaveLayoutAsync();
+            }
         }
         catch (Exception ex)
         {
             Serilog.Log.Error(ex, "Saving before the record editor closed for group {GroupId}", _editor.Group.Id);
             _editor.StatusText = $"Save failed: {ex.Message} — press Save to try again, or Close again to leave without it.";
-            keepOpen = true;
+            leave = _toldNotSaved;
+            _toldNotSaved = true;
         }
         finally
         {
@@ -181,10 +225,9 @@ public partial class RecordEditorWindow : Window
             _closing = false;
         }
 
-        // Told once; the next Close is the operator's decision to leave.
-        _mayClose = true;
-        if (!keepOpen)
+        if (leave)
         {
+            _mayClose = true;
             Close();
         }
     }
