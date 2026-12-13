@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Edit(/docs/specs/**)",
+      "Bash(gh pr merge:*)"
+    ]
+  }
+}

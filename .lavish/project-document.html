@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FG Scanner + JimsStuff</title>
+<style>
+/* Tokens copied from JimsStuff app/casefile/shell/tokens.css, which is FG Scanner's own Fluent theme. */
+:root {
+  --accent:#0067C0; --on-accent:#FFFFFF; --accent-text:#003E92;
+  --text:#000000E4; --text-2:#0000009E; --text-3:#00000072;
+  --surface:#F3F3F3; --surface-2:#EEEEEE; --card:#FFFFFF; --stroke:#0000001A; --divider:#00000012;
+  --hover:#00000009;
+  --banner-refusal:#D83B0133; --banner-destructive:#D1343855; --banner-notice:#80808033;
+  --panel:#80808022; --panel-stroke:#80808044;
+  --ok:#0F7B0F; --warn:#9D5D00; --stop:#C42B1C;
+  --font:"Segoe UI", system-ui, sans-serif; --mono:"Cascadia Mono", Consolas, monospace;
+  --radius:4px; --radius-overlay:8px;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --accent:#4CC2FF; --on-accent:#000000; --accent-text:#99EBFF;
+    --text:#FFFFFF; --text-2:#FFFFFFC5; --text-3:#FFFFFF87;
+    --surface:#202020; --surface-2:#1C1C1C; --card:#2B2B2B; --stroke:#FFFFFF18; --divider:#FFFFFF15;
+    --hover:#FFFFFF0F; --ok:#6CCB5F; --warn:#FCE100; --stop:#FF99A4;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --accent:#4CC2FF; --on-accent:#000000; --accent-text:#99EBFF;
+  --text:#FFFFFF; --text-2:#FFFFFFC5; --text-3:#FFFFFF87;
+  --surface:#202020; --surface-2:#1C1C1C; --card:#2B2B2B; --stroke:#FFFFFF18; --divider:#FFFFFF15;
+  --hover:#FFFFFF0F; --ok:#6CCB5F; --warn:#FCE100; --stop:#FF99A4;
+  color-scheme: dark;
+}
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--surface);color:var(--text);font-family:var(--font);font-size:14px;line-height:1.5}
+.shell{display:grid;grid-template-columns:190px minmax(0,1fr);min-height:100vh}
+.rail{position:sticky;top:0;align-self:start;height:100vh;background:var(--surface-2);border-right:1px solid var(--divider);padding:12px 8px;overflow:auto}
+.rail .brand{font-weight:600;padding:4px 10px 12px;color:var(--text-2);font-size:12px;letter-spacing:.04em;text-transform:uppercase}
+.rail a{display:block;padding:6px 10px;margin:2px 0;border-radius:var(--radius);color:var(--text);text-decoration:none}
+.rail a:hover{background:var(--hover)}
+.rail .foot{margin-top:16px;padding:10px;border-top:1px solid var(--divider);color:var(--text-3);font-size:12px}
+main{padding:24px 32px 48px;max-width:76em;min-width:0}
+h1{font-size:26px;font-weight:600;margin:0 0 4px}
+h2{font-size:19px;font-weight:600;margin:36px 0 10px;padding-top:6px}
+h3{font-size:15px;font-weight:600;margin:0 0 6px}
+p{margin:0 0 10px}
+.sub{color:var(--text-2);margin-bottom:18px}
+a{color:var(--accent-text)}
+code,.mono{font-family:var(--mono);font-size:12.5px;overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--stroke);border-radius:var(--radius-overlay);padding:14px 16px;margin:0 0 12px;min-width:0}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+@media (max-width:1100px){.grid4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:900px){.shell{grid-template-columns:1fr}.rail{position:static;height:auto}.grid2,.grid4{grid-template-columns:1fr}main{padding:16px}}
+.banner{border-radius:var(--radius);padding:10px 12px;margin:0 0 12px}
+.banner-notice{background:var(--banner-notice)}
+.banner-refusal{background:var(--banner-refusal)}
+.banner-word{font-weight:600}
+.answer{font-size:16px;border-left:4px solid var(--accent);background:var(--card);padding:12px 16px;border-radius:var(--radius);margin:0 0 16px}
+.tag{display:inline-block;font-size:11.5px;font-weight:600;padding:1px 8px;border-radius:999px;border:1px solid currentColor;white-space:nowrap;vertical-align:1px}
+.t-ok{color:var(--ok)} .t-warn{color:var(--warn)} .t-stop{color:var(--stop)} .t-info{color:var(--accent-text)} .t-mute{color:var(--text-3)}
+.stat{font-size:22px;font-weight:600;line-height:1.2}
+.stat-l{color:var(--text-2);font-size:12.5px}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th{text-align:left;font-weight:600;color:var(--text-2);font-size:12.5px;padding:6px 8px;border-bottom:1px solid var(--stroke)}
+td{padding:7px 8px;border-bottom:1px solid var(--divider);vertical-align:top;overflow-wrap:anywhere}
+tr:hover td{background:var(--hover)}
+.tablewrap{overflow-x:auto;background:var(--card);border:1px solid var(--stroke);border-radius:var(--radius-overlay)}
+ol.steps{margin:0;padding-left:22px} ol.steps li{margin:0 0 8px}
+ul.tight{margin:4px 0 0;padding-left:18px} ul.tight li{margin:0 0 4px}
+.who{font-size:11.5px;font-weight:600;color:var(--text-3);text-transform:uppercase;letter-spacing:.04em}
+.w{display:inline-block;font-size:11px;font-weight:600;padding:0 6px;border-radius:var(--radius);margin-right:4px;vertical-align:1px}
+.w-franz{background:var(--banner-refusal)} .w-claude{background:var(--panel)} .w-jim{background:var(--banner-notice)}
+figure{margin:0 0 12px;background:var(--card);border:1px solid var(--stroke);border-radius:var(--radius-overlay);padding:12px}
+figcaption{color:var(--text-2);font-size:12.5px;margin-top:8px}
+svg text{font-family:var(--font)}
+.q{background:var(--card);border:1px solid var(--stroke);border-radius:var(--radius-overlay);padding:14px 16px;margin:0 0 12px}
+.q .qid{font-family:var(--mono);font-size:12px;color:var(--text-3)}
+.q label{display:block;padding:6px 8px;margin:4px 0;border-radius:var(--radius);border:1px solid var(--divider);cursor:pointer}
+.q label:hover{background:var(--hover)}
+.q label small{display:block;color:var(--text-2)}
+.q .row{display:flex;gap:10px;align-items:center;margin-top:8px;flex-wrap:wrap}
+.q textarea,.notes textarea{width:100%;min-height:60px;font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--stroke);border-radius:var(--radius);padding:8px}
+button{font:inherit;padding:6px 14px;border-radius:var(--radius);border:1px solid var(--stroke);background:var(--accent);color:var(--on-accent);cursor:pointer}
+.queued{color:var(--ok);font-size:12.5px}
+</style>
+</head>
+<body>
+<div class="shell">
+<nav class="rail" aria-label="Sections">
+  <div class="brand">Project map</div>
+  <a href="#now">Where you are</a>
+  <a href="#today">Done today</a>
+  <a href="#jimback">Getting Jim going again</a>
+  <a href="#found">Found in Jim's data</a>
+  <a href="#decide">Answers (done)</a>
+  <a href="#plan">The plan, in order</a>
+  <a href="#editor">Record editor fix</a>
+  <a href="#jimcopy">Jim's copy</a>
+  <a href="#map">How the apps connect</a>
+  <a href="#scanner">FG Scanner</a>
+  <a href="#jimsstuff">JimsStuff</a>
+  <a href="#datalist">Jim's data list</a>
+  <a href="#rules">Rules</a>
+  <a href="#where">Where to look</a>
+  <a href="#notes">Your notes</a>
+  <div class="foot">Updated 2026-11-14 · supersedes the 2026-11-08 page</div>
+</nav>
+<main>
+<h1>FG Scanner + JimsStuff: where you are</h1>
+<p class="sub">A re-entry page after a break. Read "Where you are", then "Getting Jim going again" and "Found in Jim's data", then work down "The plan". All 8 decisions are answered.</p>
+
+<section id="now">
+  <div class="answer">Two programs, each one step from a release. <b>FG Scanner</b> has 0.8.2 built and verified but unpublished, and a new bug (Record editor loses edits) now has a draft fix spec. <b>JimsStuff</b> has Phase 1a live; Revision G (court pages) and the test copy are merged but <b>not live</b>, because the Cloudflare test route was never added. <b>Jim</b> kept scanning: his copy now holds 3,206 pages through 7 Nov, unpacked and upgraded here today.</div>
+  <div class="grid4">
+    <div class="card"><div class="stat">0.8.2 <span class="tag t-warn">draft</span></div><div class="stat-l">FG Scanner newest build. 0.8.1 is the pre-release, 0.5.4 the Latest (Jim)</div></div>
+    <div class="card"><div class="stat">1a live <span class="tag t-warn">G waiting</span></div><div class="stat-l">Case File. test.fgmakerjims.com still does not resolve (checked today)</div></div>
+    <div class="card"><div class="stat">3,206 pages</div><div class="stat-l">Jim's copy · 37 groups, all open · 0 read by OCR · 1 image missing</div></div>
+    <div class="card"><div class="stat">SPEC-012 <span class="tag t-info">draft</span></div><div class="stat-l">Record editor: edits that always save, plus a Save button. About a day</div></div>
+  </div>
+</section>
+
+<section id="today">
+  <h2>Done today (2026-11-14)</h2>
+  <div class="grid2">
+    <div class="card"><h3>Jim's data: unpacked and upgraded</h3><ul class="tight">
+      <li>Database → <code>C:\FGScanner\station\fgscanner.db</code>, upgraded to the 0.8.2 layout (schema 8 → 9) by the CLI. It took its own backup first: <code>fgscanner.db.bak-0.8.2</code> is Jim's untouched file.</li>
+      <li>Images → <code>C:\FGScanner\Evidence-Scans</code> (3,224 files, 3.1 GB). 3,205 of 3,206 pages have their image. Missing: <code>Dental\scan_00001.jpg</code>.</li>
+      <li>Integrity check OK. The two zips are kept as they arrived.</li>
+      <li>One fix I made to my own mistake: the upgrade command registered an empty group for a dummy folder. I removed that one row (0 pages) and re-checked integrity.</li>
+      <li><b>D1 applied:</b> the copy's 37 groups now point at <code>C:\FGScanner\Evidence-Scans</code>. Every image opens from its stored path except the Dental one. Integrity is OK, and the file from just before the change is kept as <code>fgscanner.db.before-reroot</code>.</li>
+    </ul></div>
+    <div class="card"><h3>Record editor: spec drafted</h3><ul class="tight">
+      <li><code>docs/specs/SPEC-SCANNER-2026-012-record-editor-save.md</code> + prompt pack, branch <code>record-editor-save</code> (not committed yet).</li>
+      <li>Found by reading the code, still to be proven: three ways an edit is lost (see <a href="#editor">Record editor fix</a>).</li>
+      <li><b>Approved</b>: you chose every recommendation (D2–D7). Build starts with Prompt 1.</li>
+    </ul></div>
+  </div>
+</section>
+
+<section id="jimback">
+  <h2>Getting Jim going again</h2>
+  <div class="answer"><b>You chose: update his laptop.</b> Jim keeps his own data, which is already on his laptop. He gets one new release, and his database upgrades itself on first start, with a backup. That upgrade has already been run on a copy of his real data today: schema 8 → 9, nothing lost, integrity OK. Nothing gets copied back to him.</div>
+  <div class="grid2">
+    <div class="card"><div class="who">Before the call</div>
+      <ol class="steps">
+        <li><span class="w w-claude">CLAUDE</span> Build the Save fix (SPEC-012) and test it on this copy.</li>
+        <li><span class="w w-franz">FRANZ</span> Try it yourself on this copy: 20 edits, close, reopen, all there.</li>
+        <li><span class="w w-claude">CLAUDE</span> Cut <b>0.8.3</b>, verify the draft (sums, CLI in <code>cli\</code>, self-contained, signature), add its ladder rung, publish it as a <b>pre-release</b>.</li>
+        <li><span class="w w-franz">FRANZ</span> Rehearse on the spare: install 0.5.4 with a copy of Jim's database, then install 0.8.3 over it, start it, and check the counts (37 groups, 3,206 pages).</li>
+        <li><span class="w w-claude">CLAUDE</span> Put the 0.8.3 installer, checked against SHA256SUMS, where Jim can get it (the Drive folder <code>FGScanner-Jim\to-jim</code>, or the USB stick).</li>
+      </ol></div>
+    <div class="card"><div class="who">The call with Jim (Teams, about 20 minutes)</div>
+      <ol class="steps">
+        <li><span class="w w-jim">JIM</span> Close FG Scanner.</li>
+        <li><span class="w w-jim">JIM</span> Double-click the installer, press <b>Yes</b> on the Windows prompt, then Next until it finishes.</li>
+        <li><span class="w w-jim">JIM</span> Start FG Scanner. Read out the version (Help → About) and how many groups he sees (37 or more).</li>
+        <li><span class="w w-jim">JIM</span> Settings → <b>Build the Evidence profile</b>. This repairs the profile and turns on reading pages as they are scanned.</li>
+        <li><span class="w w-franz">FRANZ</span> Show him the two-pass duplex flow for fronts and backs, and that DocNo stays <b>blank</b>: no more odd/even.</li>
+        <li><span class="w w-franz">FRANZ</span> Show him the new <b>Save</b> button (Ctrl+S) in the Record editor.</li>
+        <li><span class="w w-jim">JIM</span> Scan one sheet and check it appears. Done. From now on, updates arrive by themselves.</li>
+      </ol></div>
+  </div>
+  <div class="banner banner-notice"><span class="banner-word">Why nothing goes back from here:</span> Jim's laptop holds his real, newer data, so copying this copy over it would throw away anything he scanned after 7 Nov, plus his Trash. This copy stays for testing the fix and the upgrade. If work done here ever has to reach Jim, it goes by packs (SCANNER-010 P12), never by copying.</div>
+</section>
+
+<section id="found">
+  <h2>Found in Jim's data (extra check)</h2>
+  <div class="tablewrap"><table>
+    <thead><tr><th>#</th><th>What</th><th>How big</th><th>What happens</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">F1</td><td><b>DocNo holds "odd"/"even"</b>. Jim used it to mark fronts and backs. DocNo decides where one document ends and the next begins, and the portal builds permanent page ids from it.</td><td>2,382 of 3,206 pages (824 blank)</td><td><span class="tag t-stop">blocks commit</span> You chose: stop it at the update call, then clean up later in a new small spec (<b>SPEC-SCANNER-013</b>, before any commit). Jim keeps scanning.</td></tr>
+      <tr><td class="mono">F2</td><td><b>Operator says "Franz Gerster"</b> on 19 groups, all created 30 Aug–11 Sep, scanned under your Windows account. 17 say "jmsha" (Jim's account name) and 1 says "Jim".</td><td>37 groups</td><td><span class="tag t-warn">your call</span> Operator is an evidence field. Decide who really scanned those 19 and fix the values in the same cleanup spec.</td></tr>
+      <tr><td class="mono">F3</td><td><b>No page has been read (OCR).</b> His "Evidence" profile has reading switched off.</td><td>3,206 pages</td><td>"Build the Evidence profile" at the update call turns it on for new scans. Old pages: "Read all unread pages" after the update (none are committed, so it is safe).</td></tr>
+      <tr><td class="mono">F4</td><td>Three unused profiles: "JimStuff Evidence", "JimsStuff Evidence" and "JimsScanning".</td><td>0 groups use them</td><td>Harmless clutter. Leave them, or delete them on the call so Jim can't pick the wrong one.</td></tr>
+      <tr><td class="mono">F5</td><td><code>Dental\scan_00001.jpg</code> missing from the zip</td><td>1 page</td><td>Probably still on his laptop. Check it on the call.</td></tr>
+      <tr><td class="mono">F6</td><td>7 documents with no values at all</td><td>7</td><td>Part of the same cleanup.</td></tr>
+      <tr><td class="mono">F7</td><td>His Trash folder was not in the zip</td><td>19 items</td><td>It doesn't matter, because his laptop still has it.</td></tr>
+      <tr><td class="mono">F8</td><td>All 13 Evidence field names are intact on the 35 newer groups; 2 groups use an older layout without the four Note fields.</td><td>2 groups</td><td><span class="tag t-ok">fine</span> "Use latest field layout" fixes it if needed.</td></tr>
+    </tbody></table></div>
+</section>
+
+<section id="decide">
+  <h2>Answers (done 2026-11-14)</h2>
+  <p>You chose the recommendation on all eight. They are kept below for the record.</p>
+
+  <form class="q" data-lavish-question="D1 Jim's copy image folder">
+    <div class="qid">D1 · Jim's copy</div><h3>Where should Jim's copy look for its images?</h3>
+    <label><input type="radio" name="D1" value="a: point the copy's 37 groups at C:\FGScanner\Evidence-Scans" checked> (a) Point the copy at <code>C:\FGScanner\Evidence-Scans</code> <span class="tag t-ok">recommended</span><small>One update to 37 folder paths, in this copy only. Everything for Jim stays under C:\FGScanner, and the old C:\Evidence-Scans is left alone. The copy is a review copy: it never goes back to Jim, because packs are the only way data returns.</small></label>
+    <label><input type="radio" name="D1" value="b: replace C:\Evidence-Scans with the new images"> (b) Move the new images into <code>C:\Evidence-Scans</code><small>No database change, but the older copy there (1,411 files) gets renamed aside first. Two Evidence-Scans folders on one PC is how the wrong one gets opened.</small></label>
+    <label><input type="radio" name="D1" value="c: leave it; I will only read the database"> (c) Leave it<small>The app opens but shows "Image file not found" on every page.</small></label>
+    <textarea name="D1 note" placeholder="Optional note"></textarea>
+    <div class="row"><button type="submit">Queue answer</button><span class="queued" hidden>Queued ✓</span></div>
+  </form>
+
+  <form class="q" data-lavish-question="D2 Save reloads">
+    <div class="qid">D2 · SPEC-012 Q1</div><h3>What should Save do after writing?</h3>
+    <label><input type="radio" name="D2" value="a: write, then reload from the database and stay on the page" checked> (a) Write, reload from the database, stay on the same page <span class="tag t-ok">recommended</span><small>The values you see afterwards come from the database, which proves they were saved.</small></label>
+    <label><input type="radio" name="D2" value="b: write only"> (b) Write only<small>Faster, but it proves nothing.</small></label>
+    <div class="row"><button type="submit">Queue answer</button><span class="queued" hidden>Queued ✓</span></div>
+  </form>
+
+  <form class="q" data-lavish-question="D3 Ctrl+S">
+    <div class="qid">D3 · SPEC-012 Q2</div><h3>Ctrl+S as the Save shortcut in the Record editor?</h3>
+    <label><input type="radio" name="D3" value="a: yes, Ctrl+S" checked> (a) Yes <span class="tag t-ok">recommended</span></label>
+    <label><input type="radio" name="D3" value="b: button only"> (b) Button only</label>
+    <div class="row"><button type="submit">Queue answer</button><span class="queued" hidden>Queued ✓</span></div>
+  </form>
+
+  <form class="q" data-lavish-question="D4 Moving pages">
+    <div class="qid">D4 · SPEC-012 Q3</div><h3>When you move to another page or row…</h3>
+    <label><input type="radio" name="D4" value="a: it also saves automatically; Save is optional" checked> (a) …it saves automatically, so Save is the extra "write it now and show me" <span class="tag t-ok">recommended</span><small>A forgotten Save must never lose work.</small></label>
+    <label><input type="radio" name="D4" value="b: moving is blocked until Save"> (b) …moving is blocked until you press Save<small>Stricter, and one more click per page across 3,206 pages.</small></label>
+    <div class="row"><button type="submit">Queue answer</button><span class="queued" hidden>Queued ✓</span></div>
+  </form>
+
+  <form class="q" data-lavish-question="D5 Closing">
+    <div class="qid">D5 · SPEC-012 Q4</div><h3>Closing the Record editor (Esc, Close, ×)</h3>
+    <label><input type="radio" name="D5" value="a: saves silently" checked> (a) Saves silently <span class="tag t-ok">recommended</span></label>
+    <label><input type="radio" name="D5" value="b: asks Save changes?"> (b) Asks "Save changes?"</label>
+    <div class="row"><button type="submit">Queue answer</button><span class="queued" hidden>Queued ✓</span></div>
+  </form>
+
+  <form class="q" data-lavish-question="D6 Groups grid fix">
+    <div class="qid">D6 · SPEC-012 Q5</div><h3>Fix the Groups page grid the same way?</h3>
+    <label><input type="radio" name="D6" value="a: yes, same save-before-move fix" checked> (a) Yes <span class="tag t-ok">recommended</span><small>It uses the same save path, so it has the same race (H2).</small></label>
+    <label><input type="radio" name="D6" value="b: record editor only"> (b) Record editor only</label>
+    <div class="row"><button type="submit">Queue answer</button><span class="queued" hidden>Queued ✓</span></div>
+  </form>
+
+  <form class="q" data-lavish-question="D7 Groups Save button">
+    <div class="qid">D7 · SPEC-012 Q6</div><h3>A Save button on the Groups page too?</h3>
+    <label><input type="radio" name="D7" value="a: no, the fix is enough" checked> (a) No, the fix is enough <span class="tag t-ok">recommended</span></label>
+    <label><input type="radio" name="D7" value="b: yes"> (b) Yes</label>
+    <div class="row"><button type="submit">Queue answer</button><span class="queued" hidden>Queued ✓</span></div>
+  </form>
+
+  <form class="q" data-lavish-question="D8 First track">
+    <div class="qid">D8 · Order</div><h3>Which track goes first?</h3>
+    <label><input type="radio" name="D8" value="a: Record editor fix first, then JimsStuff Rev G live" checked> (a) Record editor fix (SPEC-012), then JimsStuff Rev G live <span class="tag t-ok">recommended</span><small>It is what blocks your own indexing today. JimsStuff's next step needs your two clicks in Cloudflare and can happen in between.</small></label>
+    <label><input type="radio" name="D8" value="b: JimsStuff Rev G live first"> (b) JimsStuff first: the route, smoke test, live deploy, then 1b</label>
+    <label><input type="radio" name="D8" value="c: publish FG Scanner 0.8.2 first"> (c) Publish 0.8.2 as a pre-release first, then the fix ships as 0.8.3</label>
+    <textarea name="D8 note" placeholder="Optional: anything else I should know about priorities"></textarea>
+    <div class="row"><button type="submit">Queue answer</button><span class="queued" hidden>Queued ✓</span></div>
+  </form>
+
+  <div>
+    <button type="button" onclick="copyAll(this)">Copy all answers</button>
+    <span id="copy-status" role="status" aria-live="polite"></span>
+  </div>
+</section>
+
+<section id="plan">
+  <h2>The plan, in order</h2>
+  <p>Tags: <span class="w w-franz">FRANZ</span> only you · <span class="w w-claude">CLAUDE</span> I run it, checkpoints included · <span class="w w-jim">JIM</span> at his pace, never blocks a program.</p>
+  <div class="grid2">
+    <div class="card" id="track-a"><div class="who">Track A · FG Scanner</div>
+      <ol class="steps">
+        <li><s>Answer D1–D8; point the copy at the new images</s>. Done.</li>
+        <li><span class="w w-claude">CLAUDE</span> SPEC-012 Prompts 1–4: prove the cause on the real window, failing tests first, then the save queue, commit-before-move, the Save button and a cold-reader code review.</li>
+        <li><span class="w w-franz">FRANZ</span> Prompt 5: try it yourself on Jim's copy (20 edits, close, reopen, all there).</li>
+        <li><span class="w w-claude">CLAUDE</span> Cut <b>0.8.3</b> (0.8.2 + the fix): tag, CI draft, verify the draft, ladder rung.</li>
+        <li><span class="w w-franz">FRANZ</span> Install the draft (UAC prompt), then I publish it as a <b>pre-release</b>, and you rehearse it on the spare.</li>
+        <li><span class="w w-jim">JIM</span> The update call: see <a href="#jimback">Getting Jim going again</a>.</li>
+        <li><span class="w w-claude">CLAUDE</span> SPEC-SCANNER-013: the DocNo/Operator cleanup (F1, F2, F6), before anything is committed.</li>
+      </ol></div>
+    <div class="card" id="track-b"><div class="who">Track B · JimsStuff (Case File)</div>
+      <ol class="steps">
+        <li><span class="w w-franz">FRANZ</span> Cloudflare: <a href="https://one.dash.cloudflare.com/">one.dash.cloudflare.com</a> → Networks → Tunnels → <code>jimslegal-pi</code> → Routes → Add route → Published application: subdomain <code>test</code>, domain <code>fgmakerjims.com</code>, service <code>http://192.168.0.4:5001</code> → Save. (I can fill it in Chrome; you press Save.)</li>
+        <li><span class="w w-franz">FRANZ</span> Smoke-test <code>https://test.fgmakerjims.com</code> (AC-18): court pages, one court-checklist answer, Checks. The TEST COPY band shows on every page.</li>
+        <li><span class="w w-franz">FRANZ</span> Paste the live deploy (a rebuild is needed for pypdfium2):<br><code>git archive origin/master app docker-compose.yml deploy DEPLOY.md | ssh root@192.168.0.4 "cd ~/jimstuff &amp;&amp; tar -x &amp;&amp; docker compose up -d --build app &amp;&amp; bash deploy/smoke.sh"</code></li>
+        <li><span class="w w-claude">CLAUDE</span> Records: the 9b run-log entry and the §22 deploy lines; cold-reader review of Rev G + 9b.</li>
+        <li><span class="w w-claude">CLAUDE</span> Phase 1b (Prompts 10–12) with AI <b>off</b> until Jim's consent is recorded, through the test copy.</li>
+        <li><span class="w w-claude">CLAUDE</span> Next child spec (Phase 2), in the order programs → data → attorney.</li>
+      </ol></div>
+  </div>
+  <div class="card" id="track-c"><div class="who">Track C · Housekeeping (any gap of 10 minutes)</div>
+    <ul class="tight">
+      <li><span class="w w-claude">CLAUDE</span> Commit SPEC-012 on its branch; the old <code>status-review-2026-11-02</code> branch is already merged (PR #20) and can be deleted.</li>
+      <li><span class="w w-franz">FRANZ</span> JimsStuff has three untracked backup folders from 14 Oct (<code>.env.bak-pc-20261014</code>, <code>app-data.bak-…</code>, <code>register-input.bak-…</code>). Keep them somewhere outside the repo, or delete them.</li>
+      <li><span class="w w-franz">FRANZ</span> The old <code>C:\Evidence-Scans</code> (16 Oct copy): once D1 is settled, rename it <code>C:\Evidence-Scans.old-2026-10-16</code> so nothing opens it by mistake.</li>
+      <li><span class="w w-franz">FRANZ</span> Gemini key: retest it across an app restart (guarded since 2 Oct, never confirmed).</li>
+      <li><span class="w w-franz">FRANZ</span> The USB kit still holds the 0.5.3 installer. Swap it for the release Jim will get.</li>
+    </ul></div>
+</section>
+
+<section id="editor">
+  <h2>Record editor fix (SPEC-SCANNER-2026-012)</h2>
+  <p>What you saw: you type a value, move to another page, come back, and it is gone. Reading the code turned up three ways that can happen. Prompt 1 proves which ones are real before anything is changed.</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>#</th><th>How an edit is lost</th><th>Where</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">H1</td><td><b>Moving without leaving the box.</b> A box only saves when it loses focus. Ctrl+PageDown/PageUp and Esc never take focus away, so the form switches to the next page and the typed text is thrown away unsaved.</td><td class="mono">RecordEditorWindow.xaml:12-13, 48, 119</td></tr>
+      <tr><td class="mono">H2</td><td><b>Saves finishing out of order.</b> Every edit starts a save that nobody waits for, and each save writes the whole row. With two quick edits, if the older save finishes last it puts the old value back.</td><td class="mono">GroupDetailViewModel.cs:267, 938-963</td></tr>
+      <tr><td class="mono">H3</td><td><b>A reload during an edit.</b> Changing a batch field reloads every row, and a save or box still in progress belongs to a row that is no longer shown.</td><td class="mono">GroupDetailViewModel.cs:969-989</td></tr>
+    </tbody></table></div>
+  <p style="margin-top:10px">The fix: one save queue per group (newest always wins), commit the box before any move or close, and a <b>Save</b> button + Ctrl+S that writes, waits, reloads and shows "Saved 14:02 — 1 page". Five prompts, about a day. Nothing changes in the export files.</p>
+</section>
+
+<section id="jimcopy">
+  <h2>Jim's copy</h2>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Fact</th><th>Value</th></tr></thead>
+    <tbody>
+      <tr><td>Database</td><td class="mono">C:\FGScanner\station\fgscanner.db (backup beside it: fgscanner.db.bak-0.8.2)</td></tr>
+      <tr><td>Images</td><td class="mono">C:\FGScanner\Evidence-Scans (3,224 files, 3.1 GB)</td></tr>
+      <tr><td>Arrived as</td><td class="mono">C:\FGScanner\fgscanner.zip · C:\FGScanner\Evidence-Scans.zip (kept)</td></tr>
+      <tr><td>Size</td><td>37 groups (all open, none committed) · 3,206 pages · 5 profiles · 19 items in Trash</td></tr>
+      <tr><td>Most recent work</td><td>Toms' Tomaiko Box 208 (253 pages, 7 Nov) · Request for Distribution #5 (5 Nov) · Case information (401 pages, 2 Nov)</td></tr>
+      <tr><td>Version</td><td>Was schema 8 (0.5.x, so Jim is on 0.5.4); now schema 9 (0.8.2)</td></tr>
+      <tr><td>OCR</td><td>0 of 3,206 pages read. On 0.5.4 the Evidence profile did not read on capture</td></tr>
+      <tr><td>Open it with</td><td class="mono">FgScanner.exe --data-dir C:\FGScanner\station</td></tr>
+    </tbody></table></div>
+</section>
+
+<section id="map">
+  <h2>How the two apps connect</h2>
+  <p>FG Scanner is the <b>capture station</b>, a Windows app where paper becomes indexed pages. JimsStuff is the <b>portal</b>, a Flask web app on the Tower that holds the case: the register, Jim's checks, and later the attorney's view. Data moves between them only in fixed, versioned forms, so renaming a field on either side breaks the pipeline without any error.</p>
+  <figure id="fig-flow">
+    <svg viewBox="0 0 960 330" width="100%" role="img" aria-labelledby="fig-flow-t">
+      <title id="fig-flow-t">Data flow between FG Scanner and JimsStuff</title>
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+      </defs>
+      <g style="color:var(--text-2)">
+        <g id="n-station"><title>FG Scanner station (WPF, .NET 10)</title>
+          <rect x="20" y="40" width="250" height="120" rx="8" fill="var(--card)" stroke="var(--accent)" stroke-width="2"/>
+          <text x="145" y="72" text-anchor="middle" font-size="16" font-weight="600" fill="var(--text)">FG Scanner</text>
+          <text x="145" y="96" text-anchor="middle" font-size="12.5" fill="var(--text-2)">scan · OCR · Evidence profile</text>
+          <text x="145" y="116" text-anchor="middle" font-size="12.5" fill="var(--text-2)">duplex · sticky-note pairs</text>
+          <text x="145" y="136" text-anchor="middle" font-size="12.5" fill="var(--text-2)">DocNo · commit refusals</text>
+        </g>
+        <g id="n-portal"><title>JimsStuff portal on the Tower</title>
+          <rect x="690" y="40" width="250" height="120" rx="8" fill="var(--card)" stroke="var(--accent)" stroke-width="2"/>
+          <text x="815" y="72" text-anchor="middle" font-size="16" font-weight="600" fill="var(--text)">JimsStuff portal</text>
+          <text x="815" y="96" text-anchor="middle" font-size="12.5" fill="var(--text-2)">register.db (untouched)</text>
+          <text x="815" y="116" text-anchor="middle" font-size="12.5" fill="var(--text-2)">Case File at /new/</text>
+          <text x="815" y="136" text-anchor="middle" font-size="12.5" fill="var(--text-2)">old app at / until Phase 6</text>
+        </g>
+        <g id="e-evidence"><title>Committed group folder: index.json + manifest.json + originals</title>
+          <line x1="272" y1="70" x2="686" y2="70" stroke="currentColor" stroke-width="1.6" marker-end="url(#arr)"/>
+          <text x="480" y="60" text-anchor="middle" font-size="12.5" fill="var(--text)">① committed group: index.json + manifest.json</text>
+        </g>
+        <g id="e-package"><title>Index package (zip) to the station, results.json back</title>
+          <line x1="686" y1="112" x2="272" y2="112" stroke="currentColor" stroke-width="1.6" marker-end="url(#arr)"/>
+          <text x="480" y="104" text-anchor="middle" font-size="12.5" fill="var(--text)">② index package (zip) → Index section</text>
+          <line x1="272" y1="140" x2="686" y2="140" stroke="currentColor" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arr)"/>
+          <text x="480" y="156" text-anchor="middle" font-size="12.5" fill="var(--text-2)">results.json back (flag OFF until portal phase 5)</text>
+        </g>
+        <g id="n-jim"><title>Jim's station (laptop, Yahoo mail, no .NET)</title>
+          <rect x="20" y="220" width="170" height="80" rx="8" fill="var(--panel)" stroke="var(--panel-stroke)"/>
+          <text x="105" y="252" text-anchor="middle" font-size="14" font-weight="600" fill="var(--text)">Jim's station</text>
+          <text x="105" y="274" text-anchor="middle" font-size="12" fill="var(--text-2)">0.5.4 · scanning (7 Nov)</text>
+        </g>
+        <g id="n-franz"><title>Franz's PC: Jim's copy in its own --data-dir, C:\FGScanner\station</title>
+          <rect x="250" y="220" width="190" height="80" rx="8" fill="var(--panel)" stroke="var(--panel-stroke)"/>
+          <text x="345" y="252" text-anchor="middle" font-size="14" font-weight="600" fill="var(--text)">Franz's PC</text>
+          <text x="345" y="274" text-anchor="middle" font-size="12" fill="var(--text-2)">Jim's copy, never captures</text>
+        </g>
+        <g id="e-packs"><title>Station packs through Google Drive FGScanner-Jim (to-franz / to-jim), 8-character code</title>
+          <line x1="192" y1="260" x2="246" y2="260" stroke="currentColor" stroke-width="1.6" marker-end="url(#arr)" marker-start="url(#arr)"/>
+          <text x="219" y="318" text-anchor="middle" font-size="12" fill="var(--text-2)">③ verified packs via Drive</text>
+          <line x1="105" y1="218" x2="105" y2="164" stroke="currentColor" stroke-width="1" stroke-dasharray="3 3"/>
+          <line x1="345" y1="218" x2="200" y2="164" stroke="currentColor" stroke-width="1" stroke-dasharray="3 3"/>
+        </g>
+        <g id="n-tower"><title>Tower 192.168.0.4: live :5000 via tunnel jimslegal-pi; test copy :5001</title>
+          <rect x="690" y="220" width="250" height="80" rx="8" fill="var(--panel)" stroke="var(--panel-stroke)"/>
+          <text x="815" y="248" text-anchor="middle" font-size="14" font-weight="600" fill="var(--text)">Tower (Docker)</text>
+          <text x="815" y="268" text-anchor="middle" font-size="12" fill="var(--text-2)">live :5000 → fgmakerjims.com</text>
+          <text x="815" y="286" text-anchor="middle" font-size="12" fill="var(--warn)">test :5001 → route not added yet</text>
+          <line x1="815" y1="218" x2="815" y2="164" stroke="currentColor" stroke-width="1" stroke-dasharray="3 3"/>
+        </g>
+      </g>
+    </svg>
+    <figcaption>① is the <b>capture evidence contract</b> (spec-evidence-export.md). ② is the separate <b>index-package contract</b>, a vendored copy in <code>docs/contract-vendored/</code>. The two never share code or folders. ③ is SPEC-SCANNER-010/011: packs, backups and test copies. Today's zips came outside ③, so the copy made from them is for review only.</figcaption>
+  </figure>
+</section>
+
+<section id="scanner">
+  <h2>FG Scanner</h2>
+  <div class="tablewrap">
+  <table>
+    <thead><tr><th>Spec</th><th>What it is</th><th>Status</th><th>Still open</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">001–004</td><td>Fit/scroll · record editor · scan viewer · live settings</td><td><span class="tag t-ok">Built</span></td><td>Station checks</td></tr>
+      <tr><td class="mono">005–007</td><td>Memo fields · duplex · email pages</td><td><span class="tag t-ok">Shipped</span></td><td>Yahoo check on Jim's station</td></tr>
+      <tr><td class="mono">008–009</td><td>Index mode · index screen fixes</td><td><span class="tag t-ok">Built</span></td><td>Flag OFF until portal phase 5</td></tr>
+      <tr><td class="mono">SCANNER-010</td><td>Jim's remote update and data (packs, updater)</td><td><span class="tag t-warn">0.8.1 pre-release</span></td><td>P12: first cycle with Jim</td></tr>
+      <tr><td class="mono">SCANNER-011</td><td>USB backup, test copy, restore</td><td><span class="tag t-warn">0.8.2 draft</span></td><td>Rehearsal on the spare</td></tr>
+      <tr><td class="mono">SCANNER-012</td><td><b>Record editor: edits that always save, Save button</b></td><td><span class="tag t-info">Draft · Rev A</span></td><td>D2–D7, then build</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <div class="card" style="margin-top:12px"><h3>Release ladder (checked today on GitHub)</h3><ul class="tight">
+    <li><b>0.5.4</b>: Latest, on Jim's laptop. It cannot install updates itself, so its first update is one guided manual install.</li>
+    <li><b>0.8.1</b>: pre-release, rehearsed including the updater.</li>
+    <li><b>0.8.2</b>: draft, verified (sums, CLI in <code>cli\</code>, Ed25519). Never published. The plan above folds it into 0.8.3 with the Record editor fix (D8 can change that).</li>
+  </ul></div>
+</section>
+
+<section id="jimsstuff">
+  <h2>JimsStuff</h2>
+  <p>The legal-evidence portal for Jim's case: Python and Flask, running in Docker on the Tower. The <b>Case File</b> rewrite (SPEC-011) is a new house on the same foundation: <code>register.db</code> stays untouched, <code>users.db</code> becomes <code>casefile.db</code>, and it uses FG Scanner's look.</p>
+  <figure id="fig-phases">
+    <svg viewBox="0 0 960 120" width="100%" role="img" aria-labelledby="fig-phases-t">
+      <title id="fig-phases-t">Case File phases 0 to 7</title>
+      <g font-size="12.5">
+        <g><title>Phase 0: shell, login, look. Live at /new/</title><rect x="10" y="30" width="105" height="50" rx="6" fill="var(--ok)" opacity=".85"/><text x="62" y="52" text-anchor="middle" fill="#fff" font-weight="600">Phase 0</text><text x="62" y="70" text-anchor="middle" fill="#fff">live</text></g>
+        <g><title>Phase 1a: Checks and Papers. Live 2026-11-08</title><rect x="125" y="30" width="105" height="50" rx="6" fill="var(--ok)" opacity=".85"/><text x="177" y="52" text-anchor="middle" fill="#fff" font-weight="600">1a Checks</text><text x="177" y="70" text-anchor="middle" fill="#fff">live</text></g>
+        <g><title>Revision G (court pages) + 9b (test copy): merged, not live</title><rect x="240" y="30" width="105" height="50" rx="6" fill="none" stroke="var(--warn)" stroke-width="2.5"/><text x="292" y="52" text-anchor="middle" fill="var(--text)" font-weight="600">Rev G + 9b</text><text x="292" y="70" text-anchor="middle" fill="var(--warn)">merged</text></g>
+        <g><title>Phase 1b: Prompts 10–12, AI off until consent</title><rect x="355" y="30" width="105" height="50" rx="6" fill="none" stroke="var(--accent)" stroke-width="2" stroke-dasharray="5 3"/><text x="407" y="52" text-anchor="middle" fill="var(--text)" font-weight="600">1b</text><text x="407" y="70" text-anchor="middle" fill="var(--accent-text)">next build</text></g>
+        <g><title>Phases 2–4: child specs not yet written</title><rect x="470" y="30" width="150" height="50" rx="6" fill="var(--panel)" stroke="var(--panel-stroke)"/><text x="545" y="52" text-anchor="middle" fill="var(--text)" font-weight="600">Phases 2–4</text><text x="545" y="70" text-anchor="middle" fill="var(--text-2)">unwritten</text></g>
+        <g><title>Phase 5: attorney</title><rect x="630" y="30" width="100" height="50" rx="6" fill="var(--panel)" stroke="var(--panel-stroke)"/><text x="680" y="52" text-anchor="middle" fill="var(--text)" font-weight="600">5 attorney</text><text x="680" y="70" text-anchor="middle" fill="var(--text-2)">unwritten</text></g>
+        <g><title>Phase 6: migration. Old app leaves /</title><rect x="740" y="30" width="100" height="50" rx="6" fill="var(--panel)" stroke="var(--panel-stroke)"/><text x="790" y="52" text-anchor="middle" fill="var(--text)" font-weight="600">6 move in</text><text x="790" y="70" text-anchor="middle" fill="var(--text-2)">old app off /</text></g>
+        <g><title>Phase 7: the scanner side</title><rect x="850" y="30" width="100" height="50" rx="6" fill="var(--panel)" stroke="var(--panel-stroke)"/><text x="900" y="52" text-anchor="middle" fill="var(--text)" font-weight="600">7 scanner</text><text x="900" y="70" text-anchor="middle" fill="var(--text-2)">unwritten</text></g>
+        <text x="10" y="18" fill="var(--text-2)">Each program goes: build → Franz's smoke test on the Tower test copy → update live → next (Rev F)</text>
+        <text x="10" y="104" fill="var(--text-3)">origin/master is still 88a2e1a (8 Nov); nothing has moved since.</text>
+      </g>
+    </svg>
+  </figure>
+</section>
+
+<section id="datalist">
+  <h2>Jim's data list (at Jim's pace, never a gate)</h2>
+  <div class="tablewrap">
+  <table>
+    <thead><tr><th>Item</th><th>Who</th><th>Note</th></tr></thead>
+    <tbody>
+      <tr><td>Find <code>Dental\scan_00001.jpg</code></td><td>Jim</td><td><b>New today.</b> It is in his database but not in the zip. Ask whether it is still on his laptop.</td></tr>
+      <tr><td>Read his 3,206 pages (OCR)</td><td>Franz</td><td><b>New today.</b> None have been read. Do it in his copy after the fix, never on a committed group.</td></tr>
+      <tr><td>Register the PDF for docket #45</td><td>Franz</td><td>The gap Revision G found.</td></tr>
+      <tr><td>Re-download the docket</td><td>Franz</td><td>Last checked 2026-09-09.</td></tr>
+      <tr><td>AC-13: Jim does 20 Checks alone</td><td>Jim</td><td>The next day his resume card should open on 21.</td></tr>
+      <tr><td>Jim's signed AI consent note</td><td>Jim</td><td>AI stays off in 1b and on the old site until it is recorded.</td></tr>
+      <tr><td>First station round trip (P12)</td><td>Jim + Franz</td><td>After his guided install of the new release.</td></tr>
+      <tr><td>Attorney: yes/no + price</td><td>Jim</td><td>Attorney-only questions wait for Phase 5.</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="rules">
+  <h2>Rules that never bend</h2>
+  <div class="grid2">
+    <div class="card"><h3>Contracts</h3><ul class="tight">
+      <li>Never rename an <code>index.json</code> key or an Evidence field (<code>DocNo</code> … <code>NoteWhen</code>).</li>
+      <li>The index-package contract is vendored: change it in JimsStuff, sync, commit in <b>both</b> repos.</li>
+      <li><code>NoteState</code> is never sticky; DocNo is. Propose documents is the last step before commit.</li></ul></div>
+    <div class="card"><h3>Evidence</h3><ul class="tight">
+      <li>Sticky-note sheets are captured twice. A duplex save keeps every blank back.</li>
+      <li>No Bates stamping. Originals stay preserved for evidence groups.</li>
+      <li>Email opens a message and never sends one.</li></ul></div>
+    <div class="card"><h3>Stations</h3><ul class="tight">
+      <li>Never copy a live station by hand; data moves only in packs. A review copy like today's stays on this PC.</li>
+      <li>Release as a pre-release first, rehearse on the spare; Latest only at a cycle's return.</li></ul></div>
+    <div class="card"><h3>Process</h3><ul class="tight">
+      <li>Spec first, tests first, CI green before merge. These two repos stay out of Linear.</li>
+      <li>Never clear a grid's bound list (it crashed navigation before). Check UI fixes on the real window.</li></ul></div>
+  </div>
+</section>
+
+<section id="where">
+  <h2>Where to look</h2>
+  <div class="tablewrap">
+  <table>
+    <thead><tr><th>What</th><th>Path</th></tr></thead>
+    <tbody>
+      <tr><td>FG Scanner repo · specs</td><td class="mono">C:\Users\fgers\Visual\FgmakerScanner · docs\specs\README.md</td></tr>
+      <tr><td>Record editor spec + pack</td><td class="mono">docs\specs\SPEC-SCANNER-2026-012-record-editor-save(.md / -PROMPTS.md)</td></tr>
+      <tr><td>Jim's copy</td><td class="mono">C:\FGScanner\station · C:\FGScanner\Evidence-Scans</td></tr>
+      <tr><td>Station round trip · release steps</td><td class="mono">docs\station-round-trip.md · docs\release.md</td></tr>
+      <tr><td>JimsStuff repo · specs · deploy</td><td class="mono">C:\Users\fgers\Visual\JimsStuff · docs\specs\README.md · DEPLOY.md</td></tr>
+      <tr><td>Both-apps status list (2 Nov)</td><td class="mono">JimsStuff docs\specs\STATUS-2026-11-02-both-apps.md</td></tr>
+      <tr><td>Jim's plain-language doc</td><td><a href="https://claude.ai/artifact/NjmWgNuuFJF2LCnpVp7tnu">claude.ai/artifact/NjmWgNuu…</a></td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="notes" class="notes">
+  <h2>Your notes</h2>
+  <form data-lavish-question="Notes" onsubmit="event.preventDefault(); const t=this.querySelector('textarea').value.trim(); if(t && window.lavish) window.lavish.queuePrompt('Franz note: ' + t, {tag:'note', text:'Note', element:this, data:{question:'Notes', answer:t}}); this.querySelector('.queued').hidden=false;">
+    <textarea name="note" placeholder="Anything I missed, or what you remember about where you left off"></textarea>
+    <div class="row" style="margin-top:8px"><button type="submit">Queue note</button> <span class="queued" hidden>Queued ✓</span></div>
+  </form>
+</section>
+</main>
+</div>
+<script>
+document.querySelectorAll('form.q').forEach(function (form) {
+  form.addEventListener('submit', function (event) {
+    event.preventDefault();
+    var key = form.getAttribute('data-lavish-question');
+    var data = new FormData(form);
+    var choice = null, note = '';
+    data.forEach(function (v, k) { if (k.indexOf('note') >= 0) note = String(v).trim(); else choice = String(v); });
+    if (!choice) return;
+    var text = key + ': ' + choice + (note ? ' (note: ' + note + ')' : '');
+    if (window.lavish) {
+      window.lavish.queuePrompt('Decision ' + text, { tag: 'choice', text: text, element: form, queueKey: key, data: { question: key, answer: choice, note: note } });
+    }
+    form.querySelector('.queued').hidden = false;
+  });
+  form.addEventListener('change', function () { form.querySelector('.queued').hidden = true; });
+});
+async function copyAll(btn) {
+  var out = [];
+  document.querySelectorAll('[data-lavish-question]').forEach(function (q) {
+    var lines = [];
+    q.querySelectorAll('input:checked, textarea').forEach(function (el) { var v = el.value.trim(); if (v) lines.push('  ' + v); });
+    if (lines.length) out.push(q.getAttribute('data-lavish-question') + ':\n' + lines.join('\n'));
+  });
+  var text = out.join('\n\n');
+  var status = document.getElementById('copy-status');
+  try { await navigator.clipboard.writeText(text); status.textContent = 'Answers copied.'; }
+  catch (e) {
+    var man = document.createElement('textarea'); man.value = text; man.rows = 10; man.readOnly = true;
+    btn.insertAdjacentElement('afterend', man); man.select(); status.textContent = 'Copy the answers below.';
+  }
+}
+</script>
+</body>
+</html>
