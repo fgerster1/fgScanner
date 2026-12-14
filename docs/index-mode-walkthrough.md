@@ -16,7 +16,7 @@ the step number — do not work around it.
 ## Open the package
 
 5. Index → **Open package…** → pick
-   `C:\Users\Franz Gerster\Visual\JimsStuff\app-data\packages\PKG-0001`.
+   `C:\Code\JimsStuff\app-data\packages\PKG-0001`.
 6. Wait for the check (a few seconds — every file is verified). You should
    see "PKG-0001 - 100 document(s)." and a list of documents on the left,
    in the portal's priority order (mom's-health documents first).
@@ -51,7 +51,7 @@ the step number — do not work around it.
     the app cannot send).
 14. Portal check, in a terminal (SCRATCH copy — never the live register):
 
-        cd C:\Users\Franz Gerster\Visual\JimsStuff
+        cd C:\Code\JimsStuff
         copy app-data\register.db %TEMP%\walkthrough-register.db
         .venv\Scripts\python.exe pipeline\import_index_package.py --db %TEMP%\walkthrough-register.db --results app-data\packages\PKG-0001-results.json --log %TEMP%\walkthrough-log.jsonl
 
