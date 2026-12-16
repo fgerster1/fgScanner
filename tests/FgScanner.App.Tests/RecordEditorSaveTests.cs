@@ -263,6 +263,82 @@ public sealed class RecordEditorSaveTests : IDisposable
         Assert.Equal("typed", await StoredAsync(vm, 0, "Vendor"));
     }
 
+    /// <summary>
+    /// The AC-7 walk's crash: with nothing to write, the close handler's awaits finished on the spot,
+    /// so its Close() ran inside the Closing event — which WPF refuses, and the app died. Only the
+    /// real window has that handler, so it is shown (off-screen) on a pumping STA thread.
+    /// </summary>
+    [Fact]
+    public void Close_with_nothing_unsaved_closes_the_window()
+    {
+        Exception? unhandled = null;
+        var closed = false;
+        RunOnDispatcher(async dispatcher =>
+        {
+            dispatcher.UnhandledException += (_, e) =>
+            {
+                unhandled ??= e.Exception;
+                e.Handled = true;
+            };
+            var vm = await CreateGroupAsync(2);
+            vm.SelectedRow = vm.Rows[0];
+            using var editor = new RecordEditorViewModel(vm);
+            var window = new FgScanner.App.Views.Dialogs.RecordEditorWindow(editor)
+            {
+                WindowStartupLocation = System.Windows.WindowStartupLocation.Manual,
+                Left = -20000,
+                Top = -20000,
+                ShowActivated = false,
+                ShowInTaskbar = false,
+            };
+            window.Closed += (_, _) => closed = true;
+            window.Show();
+            await Task.Delay(500, TestContext.Current.CancellationToken);
+
+            window.Close();
+            for (var i = 0; i < 100 && !closed && unhandled is null; i++)
+            {
+                await Task.Delay(50, TestContext.Current.CancellationToken);
+            }
+        });
+
+        Assert.Null(unhandled);
+        Assert.True(closed);
+    }
+
+    private static void RunOnDispatcher(Func<System.Windows.Threading.Dispatcher, Task> work)
+    {
+        Exception? error = null;
+        var thread = new Thread(() =>
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+            dispatcher.InvokeAsync(async () =>
+            {
+                try
+                {
+                    await work(dispatcher);
+                }
+                catch (Exception ex)
+                {
+                    error = ex;
+                }
+                finally
+                {
+                    dispatcher.InvokeShutdown();
+                }
+            });
+            System.Windows.Threading.Dispatcher.Run();
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (error is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+        }
+    }
+
     [Fact]
     public async Task Save_commits_reloads_and_reports()
     {

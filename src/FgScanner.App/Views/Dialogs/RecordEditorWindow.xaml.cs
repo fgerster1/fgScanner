@@ -230,7 +230,10 @@ public partial class RecordEditorWindow : Window
         if (leave)
         {
             _mayClose = true;
-            Close();
+            // Queued, never called here: with nothing to write every await above finishes at once,
+            // so this still runs inside the Closing event, where WPF refuses Close() and the app
+            // died (the AC-7 walk, 2026-12-15).
+            _ = Dispatcher.BeginInvoke(Close);
         }
     }
 
